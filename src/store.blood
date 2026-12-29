@@ -115,8 +115,11 @@ pub fn Vault.unlock(dir: str, password: str) -> Vault needs { std.sys.Fs } fails
     Vault { dir: dir.clone(), header: move header, key: move key, index: move index, open: [] }
 }
 
-/// The last part of a Windows path, whichever way its slashes lean.
-priv fn file_name(path: str) -> str { std.path.file_name_in(.Windows, path) ?? "Photo" }
+/// The last part of a path. A Windows path may lean its slashes either way; on macOS a backslash
+/// is an ordinary character.
+priv fn file_name(path: str) -> str {
+    std.path.file_name_in(if path.starts_with("/") { .Posix } else { .Windows }, path) ?? "Photo"
+}
 
 pub fn Vault.check_password(v: Vault, password: str) fails { VaultError } {
     let key = unwrap_vault_key(v.header, password)?

@@ -537,12 +537,12 @@ priv fn draw_dialog(s: State, mut v: ui.View<Msg>) {
             .Settings => settings(s, mut v)
             .Originals => {
                 let n = s.originals.len()
-                note(mut v, "about", if n == 1 { tr(s.lang, "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first.") } else { fill(s.lang, "The {0} photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first.", ["$n"]) })
-                note(mut v, "bin", tr(s.lang, "Anyone can still open them until you empty the Recycle Bin."))
-                choices(mut v, tr(s.lang, "Keep originals"), tr(s.lang, "Move to Recycle Bin"), .Primary)
+                note(mut v, "about", if n == 1 { tr(s.lang, os_text(s.mac, "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first.")) } else { fill(s.lang, os_text(s.mac, "The {0} photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first."), ["$n"]) })
+                note(mut v, "bin", tr(s.lang, os_text(s.mac, "Anyone can still open them until you empty the Recycle Bin.")))
+                choices(mut v, tr(s.lang, "Keep originals"), tr(s.lang, os_text(s.mac, "Move to Recycle Bin")), .Primary)
             }
             .Restore { from } => {
-                note(mut v, "about", fill(s.lang, "The backup in {0} takes the place of the vault on this PC.", [from.clone()]))
+                note(mut v, "about", fill(s.lang, os_text(s.mac, "The backup in {0} takes the place of the vault on this PC."), [from.clone()]))
                 note(mut v, "keep", fill(s.lang, "The current vault isn't deleted. It moves to a folder named \"replaced\" inside {0}.", [s.vault.dir.clone()]))
                 actions(s, mut v, tr(s.lang, "Restore backup"), .Primary)
             }

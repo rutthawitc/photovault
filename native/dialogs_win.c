@@ -186,5 +186,10 @@ int64_t photo_vault_take_drops(uint8_t *out, size_t cap) {
 
 int64_t photo_vault_drops_waiting(void) { return dropped_n; }
 
+int64_t photo_vault_is_mac(void) { return 0; }
+
+// Windows comes with the icon font.
+void photo_vault_register_icons(void) {}
+
 // 1 when Windows itself is shown in Thai.
 int64_t photo_vault_is_thai(void) { return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_THAI; }

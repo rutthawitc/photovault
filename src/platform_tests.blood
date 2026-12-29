@@ -1,0 +1,30 @@
+/// What differs between Windows and macOS, checked without either one's native code.
+namespace photo_vault
+
+test "each system keeps the vault where its apps keep data" {
+    assert data_dir(true, "/Users/me", "") == std.path.join("/Users/me", "Library/Application Support/PhotoVault")
+    assert data_dir(false, "", "/appdata") == std.path.join("/appdata", "PhotoVault")
+}
+
+test "a backslash is part of a macOS file name" {
+    assert file_name("/Users/me/a\\b.jpg") == "a\\b.jpg"
+    assert file_name("C:\\Users\\me\\c.jpg") == "c.jpg"
+}
+
+test "macOS wording names the Trash and the Mac, in both languages" {
+    let asked = [
+        "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first.",
+        "The {0} photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first.",
+        "Anyone can still open them until you empty the Recycle Bin.",
+        "Move to Recycle Bin",
+        "The backup in {0} takes the place of the vault on this PC.",
+        "Moved {0} to the Recycle Bin. Empty it to finish.",
+    ]
+    for en in asked {
+        assert os_text(false, en) == en
+        let mac = os_text(true, en)
+        assert !mac.contains("Recycle") && !mac.contains("PC")
+        assert mac.contains("Trash") || mac.contains("Mac")
+        assert tr(.Th, mac) != mac
+    }
+}

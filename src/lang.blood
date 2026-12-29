@@ -199,6 +199,12 @@ priv fn thai(en: str) -> str {
         "This photo is already in the vault." => "รูปนี้อยู่ในตู้เซฟแล้ว"
         "That folder isn't a finished Photo Vault backup." => "โฟลเดอร์นี้ไม่ใช่ข้อมูลสำรองที่สมบูรณ์ของ Photo Vault"
         "Choose a folder outside the vault, ideally on another drive." => "เลือกโฟลเดอร์นอกตู้เซฟ ควรอยู่คนละไดรฟ์"
+        "The photo you imported is still on this Mac, unprotected. Move it to the Trash? Its encrypted copy is checked first." => "รูปต้นฉบับที่นำเข้ายังอยู่ใน Mac เครื่องนี้โดยไม่ได้เข้ารหัส ต้องการย้ายไปถังขยะหรือไม่ แอปจะตรวจสอบสำเนาที่เข้ารหัสก่อนย้าย"
+        "The {0} photos you imported are still on this Mac, unprotected. Move them to the Trash? Each encrypted copy is checked first." => "รูปต้นฉบับ {0} รูปที่นำเข้ายังอยู่ใน Mac เครื่องนี้โดยไม่ได้เข้ารหัส ต้องการย้ายไปถังขยะหรือไม่ แอปจะตรวจสอบสำเนาที่เข้ารหัสทุกรูปก่อนย้าย"
+        "Anyone can still open them until you empty the Trash." => "คนอื่นยังเปิดดูได้จนกว่าคุณจะล้างถังขยะ"
+        "Move to macOS Trash" => "ย้ายไปถังขยะของ macOS"
+        "The backup in {0} takes the place of the vault on this Mac." => "ข้อมูลสำรองใน {0} จะแทนที่ตู้เซฟใน Mac เครื่องนี้"
+        "Moved {0} to the macOS Trash. Empty it to finish." => "ย้าย {0} รูปไปถังขยะของ macOS แล้ว ล้างถังเพื่อลบให้เสร็จ"
         "Photo Vault is already open." => "Photo Vault เปิดอยู่แล้ว"
         _ => en.clone()
     }

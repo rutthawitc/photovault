@@ -239,6 +239,17 @@ test "originals go only when their encrypted copy matches" {
     }
 }
 
+test "on macOS the note after moving originals names the Trash" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
+        let r = opened()
+        r.d.s.mac = true
+        import_all(mut r)
+        r.press(panel("actions").child("submit"))
+        finish_job(mut r)
+        assert r.d.s.note.contains("Moved 2 to the macOS Trash")
+    }
+}
+
 test "back up, lose the vault, and restore" {
     provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()

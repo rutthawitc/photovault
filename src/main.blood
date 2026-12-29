@@ -1,9 +1,10 @@
-/// Opens the vault in `%LOCALAPPDATA%\PhotoVault`, or in `PHOTO_VAULT_DIR` when that's set.
+/// Opens the vault in `%LOCALAPPDATA%\PhotoVault` on Windows or
+/// `~/Library/Application Support/PhotoVault` on macOS, or in `PHOTO_VAULT_DIR` when that's set.
 namespace photo_vault
 
-priv fn vault_dir() -> str needs { std.sys.Env } {
+priv fn vault_dir() -> str needs { std.sys.Env, DialogSys } {
     if std.sys.Env.var_non_empty("PHOTO_VAULT_DIR") is .Some(dir) { return dir }
-    std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "PhotoVault")
+    data_dir(DialogSys.is_mac() == 1, std.sys.Env.var("HOME") ?? ".", std.sys.Env.var("LOCALAPPDATA") ?? ".")
 }
 
 pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -31,9 +32,11 @@ priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, s
     defer std.sys.Fs.Lock.release(move lock)
     let s = State.new(dir, vault_exists(dir)?, STRONG)
     s.lang = lang
+    s.mac = DialogSys.is_mac() == 1
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    r.font(ICON_FACE, ICON_FONT)
+    DialogSys.register_icons()
+    r.font(ICON_FACE, if s.mac { MAC_ICON_FONT } else { ICON_FONT })
     while r.next(mut s, shell, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
         let paths = take_drops()
         if !paths.is_empty() {

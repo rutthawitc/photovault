@@ -1,8 +1,10 @@
-/// Glyphs from Segoe MDL2 Assets, which ships with Windows 10 and 11.
+/// Glyphs from Segoe MDL2 Assets, which ships with Windows 10 and 11. macOS has no such font, so
+/// `native/icons_mac.h` carries Material Icons drawn at the same code points.
 namespace photo_vault
 
 pub const ICON_FACE: u8 = 16
 pub const ICON_FONT: str = "Segoe MDL2 Assets"
+pub const MAC_ICON_FONT: str = "Photo Vault Icons"
 
 /// U+E8B9
 pub const ICON_PHOTOS: str = ""
