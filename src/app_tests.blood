@@ -378,3 +378,18 @@ test "the wheel zooms and dragging moves the open photo" {
         assert r.d.s.lens.zoom == 1.0
     }
 }
+
+test "on macOS nothing sits under the window's red, yellow and green buttons" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
+        let r = opened()
+        import_all(mut r)
+        keep(mut r)
+        let first = side("all")
+        let close = ui.key("root").child("viewer").child("bar").child("close")
+        r.d.s.mac = true
+        r.show()
+        assert r.w.rect_of(first) is .Some(row) && row.y >= 28.0
+        r.send(.Tap { id: r.d.s.vault.index.photos[0].id.clone() })
+        assert r.w.rect_of(close) is .Some(button) && button.y >= 28.0
+    }
+}
