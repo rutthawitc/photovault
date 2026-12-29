@@ -2,6 +2,9 @@
 namespace photo_vault
 
 priv const SIDEBAR_W: f32 = 236.0
+/// On macOS the window has no title bar of its own, so this strip at the top is left to its
+/// red, yellow and green buttons.
+priv const MAC_TITLEBAR_H: f32 = 32.0
 priv const GAP: f32 = 12.0
 priv const TILE_MIN: f32 = 156.0
 
@@ -160,7 +163,8 @@ priv fn count_of(s: State, place: Place) -> str {
 
 priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
     let t = ink()
-    let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0) })
+    let top = if s.mac { MAC_TITLEBAR_H } else { 12.0 }
+    let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets { left: 12.0, top, right: 12.0, bottom: 12.0 } })
     v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 2.0 }) { mut v =>
         let at = s.filter.place.clone()
         nav(mut v, "all", ICON_PHOTOS, tr(s.lang, "All photos"), count_of(s, .All), "", at is .All, .Go { place: .All })
@@ -394,8 +398,9 @@ priv fn draw_viewer(s: State, mut v: ui.View<Msg>) {
     let p = s.vault.index.photos[at]
     let t = ink()
     let room_w = std.num.max(v.width() - 152.0, 80.0)
-    let room_h = std.num.max(v.height() - 116.0, 80.0)
-    let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x0a0a0b, 1.0)), pad: ui.Insets.all(14.0) })
+    let top = if s.mac { MAC_TITLEBAR_H } else { 14.0 }
+    let room_h = std.num.max(v.height() - 102.0 - top, 80.0)
+    let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x0a0a0b, 1.0)), pad: ui.Insets { left: 14.0, top, right: 14.0, bottom: 14.0 } })
     v.col("viewer", ui.Box { style: st, h: .Fill, gap: 12.0 }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Left, ui.Mods {}, .Step { back: true })
