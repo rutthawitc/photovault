@@ -18,6 +18,10 @@ pub enum Dialog {
     ChangePassword
     Reveal
     Settings
+    /// Offers to recycle the files just imported.
+    Originals
+    /// Confirms replacing the vault with the backup in `from`.
+    Restore { from: str }
 }
 
 pub enum Msg {
@@ -36,6 +40,9 @@ pub enum Msg {
     Conceal
     Import
     ImportNext
+    Backup
+    Restore
+    JobNext
     Tap { id: str }
     Pick { id: str }
     PickAll
@@ -79,6 +86,26 @@ pub struct Import {
     pub total: u64 = 0
 }
 
+@derive(Copy, Eq)
+pub enum JobKind { None, Backup, Restore, Recycle }
+
+/// Work that runs one photo per turn, so the window keeps answering.
+pub struct Job {
+    pub kind: JobKind = .None
+    pub waiting: Vec<str> = []
+    pub done: Set<str> = Set.new<str>()
+    pub total: u64 = 0
+    pub failed: u64 = 0
+    /// The backup being read or made.
+    pub path: str = ""
+}
+
+/// An imported file and the photo it became.
+pub struct Original {
+    pub id: str
+    pub path: str
+}
+
 pub struct State {
     pub screen: Screen
     pub vault: Vault
@@ -100,6 +127,8 @@ pub struct State {
     pub note: str = ""
     pub note_n: u64 = 0
     pub import: Import = Import {}
+    pub job: Job = Job {}
+    pub originals: Vec<Original> = []
     pub fails: u64 = 0
     pub retry_at: u64 = 0
     pub used_at: u64 = 0
@@ -177,6 +206,8 @@ priv fn lock(mut s: State) {
     s.filter = Filter { place: .All, query: "", sort: s.filter.sort, reveal: false }
     s.picked = []
     s.import = Import {}
+    s.originals = []
+    s.note = ""
     s.page = 0
     close_viewer(mut s)
 }
@@ -184,7 +215,7 @@ priv fn lock(mut s: State) {
 priv fn say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
     s.note = text.clone()
     s.note_n += 1
-    cmds.after(std.time.seconds(5), .ClearNote { n: s.note_n })
+    cmds.after(std.time.seconds(if text.len() > 60 { 12 } else { 5 }), .ClearNote { n: s.note_n })
 }
 
 /// Reports a failed action in the open dialog, or as a note.
@@ -266,6 +297,13 @@ priv fn enter(mut s: State, move v: Vault) {
 }
 
 priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.job.kind is .Restore { return }
+    if s.dialog is .Restore { from } {
+        let path = from.clone()
+        close_dialog(mut s)
+        start_restore(mut s, path, mut cmds)
+        return
+    }
     match s.screen {
         .Setup => {
             if !new_password_ok(mut s) { return }
@@ -337,7 +375,11 @@ priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys
             if ok { say(mut s, "Password changed.", mut cmds) }
             ok
         }
-        .MoveTo | .Settings | .None => true
+        .Originals => {
+            start_job(mut s, .Recycle, [o.id.clone() for o in s.originals], "", mut cmds)
+            true
+        }
+        .MoveTo | .Settings | .Restore { .. } | .None => true
     }
     if done { close_dialog(mut s) }
 }
@@ -363,7 +405,7 @@ priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, st
     let path = s.import.waiting.remove(0) catch { _ => return }
     let folder = s.import.folder.clone()
     match try s.vault.import(path, folder) {
-        .Ok(_) => s.import.added += 1
+        .Ok(id) => { s.import.added += 1; s.originals.push(Original { id: id.clone(), path: path.clone() }) }
         .Err(.Duplicate) => s.import.skipped += 1
         .Err(_) => s.import.failed += 1
     }
@@ -374,15 +416,120 @@ priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, st
     let text = "Imported ${s.import.added}"
     if s.import.skipped > 0 { text.push(", skipped ${s.import.skipped} already here") }
     if s.import.failed > 0 { text.push(", couldn't read ${s.import.failed}") }
-    text.push(". The originals are still where they were.")
+    text.push(".")
     s.import = Import {}
     say(mut s, text, mut cmds)
+}
+
+pub fn busy(s: State) -> bool { s.import.total > 0 || !(s.job.kind is .None) }
+
+priv fn start_job(mut s: State, kind: JobKind, move ids: Vec<str>, path: str, mut cmds: ui.Cmds<Msg>) {
+    s.job = Job { kind, total: ids.len(), waiting: move ids, path: path.clone() }
+    cmds.send(.JobNext)
+}
+
+priv fn start_backup(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, Picker } {
+    let .Some(parent) = Picker.folder("Choose where to keep the backup") else { return }
+    match try s.vault.begin_backup(parent) {
+        .Ok(path) => {
+            close_dialog(mut s)
+            start_job(mut s, .Backup, [p.id.clone() for p in s.vault.index.photos], path, mut cmds)
+        }
+        .Err(e) => s.error = e.message()
+    }
+}
+
+priv fn start_restore(mut s: State, from: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match try begin_restore(s.vault.dir, from) {
+        .Ok(ids) => start_job(mut s, .Restore, move ids, from, mut cmds)
+        .Err(e) => s.error = e.message()
+    }
+}
+
+/// Stops a running job. An unfinished copy is removed.
+priv fn stop_job(mut s: State) needs { std.sys.Fs } {
+    if s.job.kind is .Backup { drop_copy(backup_work(s.job.path)) }
+    if s.job.kind is .Restore { drop_copy(restore_work(s.vault.dir)) }
+    s.job = Job {}
+}
+
+priv fn job_one(mut s: State, id: str) -> bool needs { std.sys.Fs, Picker } fails { VaultError } {
+    match s.job.kind {
+        .Backup => copy_photo(s.vault.dir, backup_work(s.job.path), id)?
+        .Restore => copy_photo(s.job.path, restore_work(s.vault.dir), id)?
+        .Recycle => {
+            let .Some(at) = s.originals.find_index({ o => o.id == id }) else { return false }
+            let path = s.originals[at].path.clone()
+            // The original goes only once the vault's copy is known to be good.
+            s.vault.matches(id, path) && Picker.recycle(path)
+        }
+        .None => true
+    }
+}
+
+priv fn job_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } fails { VaultError } {
+    let good = s.job.total - s.job.failed
+    let failed = s.job.failed
+    let text = ""
+    match s.job.kind {
+        .Backup => {
+            // Photos may have come or gone since the backup began.
+            let now = [p.id.clone() for p in s.vault.index.photos]
+            let more = [id.clone() for id in now if !s.job.done.contains(id)]
+            if !more.is_empty() {
+                s.job.total += more.len()
+                s.job.waiting = move more
+                cmds.after(std.time.millis(1), .JobNext)
+                return
+            }
+            let live = Set.new<str>()
+            for id in now { let _ = live.insert(id.clone()) }
+            for id in s.job.done.items() { if !live.contains(id) { drop_photo(backup_work(s.job.path), id) } }
+            s.vault.finish_backup(s.job.path)?
+            text = "Backup saved to ${s.job.path}."
+            if failed > 0 { text.push(" $failed photos couldn't be copied, because their files are damaged or missing.") }
+        }
+        .Restore => {
+            let old = finish_restore(s.vault.dir, s.job.path)?
+            s.vault = Vault.closed(s.vault.dir)
+            s.screen = .Locked
+            text = "Backup restored. Use the password it was made with."
+            if failed > 0 { text.push(" $failed photos in it couldn't be read.") }
+            if old != "" { text.push(" The earlier vault is in $old.") }
+            focus_soon(mut cmds)
+        }
+        .Recycle => {
+            s.originals = []
+            text = "Moved $good to the Recycle Bin. Empty it to finish."
+            if good == 0 { text = "No originals were moved." }
+            if failed > 0 { text.push(" $failed stayed where they were, because they couldn't be checked or moved.") }
+        }
+        .None => return
+    }
+    s.job = Job {}
+    say(mut s, text, mut cmds)
+}
+
+priv fn job_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, Picker } {
+    let step = try {
+        if s.job.waiting.is_empty() { job_end(mut s, mut cmds)? } else {
+            let id = s.job.waiting.remove(0) catch { _ => return }
+            if !job_one(mut s, id)? { s.job.failed += 1 }
+            let _ = s.job.done.insert(move id)
+            cmds.after(std.time.millis(1), .JobNext)
+        }
+    }
+    if step is .Err(e) {
+        let text = e.message()
+        stop_job(mut s)
+        if s.screen is .Open { say(mut s, text, mut cmds) } else { s.error = move text }
+    }
 }
 
 priv fn export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Picker } {
     let ids = s.targets()
     if ids.is_empty() { return }
-    let .Some(dir) = Picker.folder() else { return }
+    let .Some(dir) = Picker.folder("Export photos to") else { return }
     let saved: u64 = 0
     for id in ids {
         match try s.vault.export(id, dir) {
@@ -396,12 +543,12 @@ priv fn export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Picker 
 
 /// True for messages the app sends itself, which don't count as someone using it.
 priv fn automatic(m: Msg) -> bool {
-    m is .IdleTick | .ImportNext | .SlideTick | .WindowChanged | .FocusField | .ClearNote { .. }
+    m is .IdleTick | .ImportNext | .JobNext | .SlideTick | .WindowChanged | .FocusField | .ClearNote { .. }
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
     let now = std.sys.Clock.now()
-    if !automatic(msg) || s.slideshow || !s.import.waiting.is_empty() { s.used_at = now }
+    if !automatic(msg) || s.slideshow || busy(s) { s.used_at = now }
     match move msg {
         .EditPassword { change } => s.password.apply(change)
         .EditRepeat { change } => s.repeat.apply(change)
@@ -410,6 +557,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .EditQuery { text } => { s.filter.query = move text; s.page = 0 }
         .Submit => submit(mut s, mut cmds)
         .Escape => {
+            if s.dialog is .Originals { s.originals = [] }
             if !(s.dialog is .None) { close_dialog(mut s) }
             else if s.viewing != "" { close_viewer(mut s) }
             else { s.picked = [] }
@@ -427,7 +575,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 s.picked = []
             }
         }
-        .Lock => { lock(mut s); focus_soon(mut cmds) }
+        .Lock => { stop_job(mut s); lock(mut s); focus_soon(mut cmds) }
         .LockFolder { id } => {
             s.vault.lock_folder(id)
             s.filter.place = .All
@@ -435,7 +583,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .HideFolder { id, hidden } => { let r = try s.vault.hide_folder(id, hidden); let _ = report(mut s, r, mut cmds) }
         .Conceal => s.filter.reveal = false
         .Import => {
-            if !s.import.waiting.is_empty() { return }
+            if busy(s) { say(mut s, "Wait for the current task to finish.", mut cmds); return }
             let paths = Picker.photos()
             if paths.is_empty() { return }
             let folder = if s.filter.place is .Folder { id } { id.clone() } else { "" }
@@ -443,6 +591,14 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
             cmds.send(.ImportNext)
         }
         .ImportNext => import_next(mut s, mut cmds)
+        .Backup => if busy(s) { s.error = "Wait for the current task to finish." } else { start_backup(mut s, mut cmds) }
+        .Restore => {
+            if busy(s) { return }
+            let .Some(from) = Picker.folder("Choose a Photo Vault backup") else { return }
+            if s.screen is .Locked { show(mut s, .Restore { from: move from }, mut cmds) }
+            else { clear_fields(mut s); start_restore(mut s, from, mut cmds) }
+        }
+        .JobNext => job_next(mut s, mut cmds)
         .Tap { id } => {
             if s.picked.is_empty() { s.viewing = move id }
             else if s.picked.contains(id) { s.picked.retain { p => p != id } }
@@ -478,10 +634,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .Page { back } => if back { if s.page > 0 { s.page -= 1 } } else { s.page += 1 }
         .AutoLock { minutes } => { let r = try s.vault.set_options(minutes, s.vault.index.private_screen); let _ = report(mut s, r, mut cmds) }
         .PrivateScreen => { let r = try s.vault.set_options(s.vault.index.auto_lock, !s.vault.index.private_screen); let _ = report(mut s, r, mut cmds) }
-        .WindowChanged => if !(s.screen is .Open) && s.password.text == "" && s.repeat.text == "" { focus_soon(mut cmds) }
+        .WindowChanged => if !(s.screen is .Open) && s.dialog is .None && s.password.text == "" && s.repeat.text == "" { focus_soon(mut cmds) }
         .FocusField => {
             let field = first_field(s.dialog)
-            if !(s.screen is .Open) { cmds.focus(gate("password")) } else if field != "" { cmds.focus(panel(field)) }
+            if !(s.screen is .Open) { if s.dialog is .None { cmds.focus(gate("password")) } } else if field != "" { cmds.focus(panel(field)) }
         }
         .IdleTick => {
             let limit = s.vault.index.auto_lock * 60000000000
@@ -490,4 +646,5 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .ClearNote { n } => if n == s.note_n { s.note = "" }
     }
     refresh(mut s)
+    if s.screen is .Open && s.dialog is .None && s.viewing == "" && !busy(s) && !s.originals.is_empty() { s.dialog = .Originals }
 }

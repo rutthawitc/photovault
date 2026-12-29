@@ -185,3 +185,19 @@ test "a password field keeps the text and shows bullets" {
     s.clear()
     assert s.text == "" && s.shown.value == ""
 }
+
+test "backups refuse bad places and unfinished copies" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+        let v = Vault.create("/v", "pw", QUICK)?
+        std.sys.Fs.make_dir_all("/bk")?
+        assert (try v.begin_backup("/v")) is .Err(.InsideVault)
+        assert (try v.begin_backup("/v/photos")) is .Err(.InsideVault)
+        let path = v.begin_backup("/bk")?
+        assert (try begin_restore("/n", backup_work(path))) is .Err(.NotABackup)
+        assert v.begin_backup("/bk")? != path
+        v.finish_backup(path)?
+        assert (try begin_restore("/v", "/v")) is .Err(.NotABackup)
+        assert begin_restore("/n", path)?.is_empty()
+        assert (try copy_photo("/v", path, "nope")) is .Ok(false)
+    }
+}

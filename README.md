@@ -16,7 +16,10 @@ LLVM must be on `PATH`, for example `C:\Program Files\LLVM\bin`.
 ## Good to know
 
 - Forgotten passwords can't be recovered, for the vault or for a folder.
-- Importing encrypts a copy. The originals stay where they are.
+- Importing encrypts a copy. Photo Vault then offers to move the originals to the Recycle Bin, after checking each encrypted copy against its original. They stay readable until you empty the Recycle Bin.
+- **Settings > Back up vault** makes an encrypted copy of everything. Keep it on another drive.
+- **Restore from a backup** is on the password screen. A vault already on the PC is moved into a `replaced` folder, not deleted.
+- A backup keeps the password it was made with, even if you change the vault's password later.
 - Exported photos are not encrypted.
 - Photos use AES-256-GCM, with keys protected by Argon2id. Blood is early software and its cryptography has not been audited, so keep a backup of anything important.
 

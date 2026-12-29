@@ -86,10 +86,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     draw_library(s, mut v)
                 }
                 if s.viewing != "" { draw_viewer(s, mut v) }
-                draw_dialog(s, mut v)
-                draw_note(s, mut v)
             }
         }
+        draw_dialog(s, mut v)
+        draw_note(s, mut v)
     }
 }
 
@@ -100,6 +100,11 @@ priv fn draw_gate(s: State, mut v: ui.View<Msg>, setup: bool) {
     v.col("gate", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("card", ui.Box { w: .Fixed { pt: 340.0 }, gap: 14.0 }) { mut v =>
             glyph(mut v, "mark", ICON_LOCK, 30.0, t.accent)
+            if s.job.kind is .Restore {
+                words(mut v, "title", "Restoring your backup", 22.0, ui.FACE_SEMIBOLD, t.text)
+                meter(mut v, "Copying photos", s.job.total - s.job.waiting.len(), s.job.total, 340.0)
+                return
+            }
             words(mut v, "title", if setup { "Create your vault" } else { "Photo Vault is locked" }, 22.0, ui.FACE_SEMIBOLD, t.text)
             v.describe_heading()
             if setup {
@@ -109,6 +114,7 @@ priv fn draw_gate(s: State, mut v: ui.View<Msg>, setup: bool) {
             if setup { secret_field(mut v, "repeat", "Repeat password", s.repeat) { move c => .EditRepeat { change: move c } } }
             problem(mut v, s.error)
             button(mut v, "go", "", if setup { "Create vault" } else { "Unlock" }, "", .Primary, .Submit)
+            button(mut v, "restore", "", "Restore from a backup", "", .Quiet, .Restore)
         }
     }
 }
@@ -205,7 +211,8 @@ priv fn draw_library(s: State, mut v: ui.View<Msg>) {
             }
         }
         if s.picked.is_empty() { tools(s, mut v) } else { picked_bar(s, mut v) }
-        if s.import.total > 0 { progress(s, mut v) }
+        if s.import.total > 0 { meter(mut v, "Encrypting", s.import.total - s.import.waiting.len(), s.import.total, width - 48.0) }
+        if s.job.total > 0 { meter(mut v, if s.job.kind is .Backup { "Backing up" } else { "Checking and moving originals" }, s.job.total - s.job.waiting.len(), s.job.total, width - 48.0) }
         if s.order.is_empty() { empty(s, mut v) } else { grid(s, mut v, width - 48.0) }
     }
 }
@@ -262,15 +269,14 @@ priv fn picked_bar(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn progress(s: State, mut v: ui.View<Msg>) {
+priv fn meter(mut v: ui.View<Msg>, what: str, done: u64, total: u64, width: f32) {
     let t = ink()
-    let done = s.import.total - s.import.waiting.len()
     v.col("progress", ui.Box { gap: 6.0 }) { mut v =>
-        words(mut v, "text", "Encrypting $done of ${s.import.total}", 13.0, ui.FACE_REGULAR, t.muted)
+        words(mut v, "text", "$what: $done of $total", 13.0, ui.FACE_REGULAR, t.muted)
         let track = v.style(ui.Style { bg: .Some(t.border), radius: 2.0 })
         v.row("track", ui.Box { style: track, h: .Fixed { pt: 4.0 } }) { mut v =>
             let bar = v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 })
-            v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 300.0 * done.to_f32() / s.import.total.to_f32() }, h: .Fill })
+            v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: width * done.to_f32() / std.num.max(total, 1).to_f32() }, h: .Fill })
         }
     }
 }
@@ -418,13 +424,17 @@ priv fn dialog_title(s: State) -> str {
         .ChangePassword => "Change vault password"
         .Reveal => "Show hidden items"
         .Settings => "Settings"
+        .Originals => "Remove the originals?"
+        .Restore { .. } => "Replace this vault?"
         .None => ""
     }
 }
 
-priv fn actions(mut v: ui.View<Msg>, label: str, tone: Tone) {
+priv fn actions(mut v: ui.View<Msg>, label: str, tone: Tone) { choices(mut v, "Cancel", label, tone) }
+
+priv fn choices(mut v: ui.View<Msg>, cancel: str, label: str, tone: Tone) {
     v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-        button(mut v, "cancel", "", "Cancel", "", .Quiet, .Escape)
+        button(mut v, "cancel", "", cancel, "", .Quiet, .Escape)
         button(mut v, "submit", "", label, "", tone, .Submit)
     }
 }
@@ -482,6 +492,17 @@ priv fn draw_dialog(s: State, mut v: ui.View<Msg>) {
             }
             .MoveTo => move_list(s, mut v)
             .Settings => settings(s, mut v)
+            .Originals => {
+                let n = s.originals.len()
+                note(mut v, "about", if n == 1 { "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first." } else { "The $n photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first." })
+                note(mut v, "bin", "Anyone can still open them until you empty the Recycle Bin.")
+                choices(mut v, "Keep originals", "Move to Recycle Bin", .Primary)
+            }
+            .Restore { from } => {
+                note(mut v, "about", "The backup in $from takes the place of the vault on this PC.")
+                note(mut v, "keep", "The current vault isn't deleted. It moves to a folder named \"replaced\" inside ${s.vault.dir}.")
+                actions(mut v, "Restore backup", .Primary)
+            }
             .None => {}
         }
     }
@@ -509,7 +530,10 @@ priv fn settings(s: State, mut v: ui.View<Msg>) {
         }
     }
     ui.kit.switch(mut v, "private", "Keep out of screenshots and screen sharing", ix.private_screen, .PrivateScreen, .Dark)
-    button(mut v, "password", ICON_KEY, "Change vault password", "", .Plain, .Show { dialog: .ChangePassword })
+    v.row("vault", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "password", ICON_KEY, "Change password", "", .Plain, .Show { dialog: .ChangePassword })
+        button(mut v, "backup", ICON_EXPORT, "Back up vault", "", .Plain, .Backup)
+    }
     note(mut v, "where", "Vault folder: ${s.vault.dir}")
     problem(mut v, s.error)
     v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "done", "", "Done", "", .Primary, .Escape) }

@@ -1,0 +1,134 @@
+/// Copies of a whole vault, and putting one back.
+///
+/// A backup has the same files as the vault, still sealed, so making one needs no keys and it opens
+/// with the password the vault had at the time. `vault.json` is written last, so a folder without
+/// it is an unfinished copy.
+namespace photo_vault
+
+priv const UNFINISHED: str = " (unfinished)"
+
+priv fn today() -> str needs { std.sys.Clock } { std.time.format_date(std.time.utc(std.sys.Clock.wall()).date) }
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } fails { VaultError } {
+    std.sys.Fs.exists(path) catch { e => fail disk(e) }
+}
+
+priv fn make_dirs(dir: str) needs { std.sys.Fs } fails { VaultError } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "photos")) catch { e => fail disk(e) }
+    std.sys.Fs.make_dir_all(std.path.join(dir, "thumbs")) catch { e => fail disk(e) }
+}
+
+/// Removes a copy this app was making.
+pub fn drop_copy(work: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(work) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Writes a file and reads it back.
+priv fn write_checked(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { VaultError } {
+    write_file(path, bytes)?
+    if read_file(path)? != bytes { fail .Disk { detail: "$path didn't save correctly" } }
+}
+
+/// Copies one sealed photo and its thumbnail. False when the source can't be read; failing to write
+/// is an error, since the rest would fail too.
+pub fn copy_photo(from: str, to: str, id: str) -> bool needs { std.sys.Fs } fails { VaultError } {
+    let ok = true
+    if (try read_file(photo_path(from, id))) is .Ok(bytes) { write_checked(photo_path(to, id), bytes)? } else { ok = false }
+    if (try read_file(thumb_path(from, id))) is .Ok(bytes) { write_checked(thumb_path(to, id), bytes)? } else { ok = false }
+    ok
+}
+
+priv fn copy_index(from: str, to: str) needs { std.sys.Fs } fails { VaultError } {
+    write_checked(index_path(to), read_file(index_path(from))?)?
+    write_checked(header_path(to), read_file(header_path(from))?)?
+}
+
+/// Starts a backup inside `parent`. Returns the folder it will end up as.
+pub fn Vault.begin_backup(v: Vault, parent: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { VaultError } {
+    if std.path.is_under_in(std.path.host_flavor(), parent, v.dir) || parent == v.dir { fail .InsideVault }
+    let base = std.path.join(parent, "Photo Vault backup ${today()}")
+    let path = base.clone()
+    let n: u64 = 2
+    while there(path)? || there("$path$UNFINISHED")? {
+        path = "$base ($n)"
+        n += 1
+    }
+    make_dirs("$path$UNFINISHED")?
+    path
+}
+
+pub fn backup_work(path: str) -> str { "$path$UNFINISHED" }
+
+/// Adds the index and header once every photo is there, and gives the backup its final name.
+pub fn Vault.finish_backup(v: Vault, path: str) needs { std.sys.Fs } fails { VaultError } {
+    let work = backup_work(path)
+    copy_index(v.dir, work)?
+    std.sys.Fs.rename(work, path) catch { e => fail disk(e) }
+}
+
+/// Deletes from a backup a photo that was erased from the vault while it was being made.
+pub fn drop_photo(dir: str, id: str) needs { std.sys.Fs } {
+    remove_quiet(photo_path(dir, id))
+    remove_quiet(thumb_path(dir, id))
+}
+
+pub fn restore_work(dir: str) -> str { std.path.join(dir, "restoring") }
+
+/// Checks that `from` holds a finished backup and gets ready to copy it. Returns its photo ids.
+pub fn begin_restore(dir: str, from: str) -> Vec<str> needs { std.sys.Fs } fails { VaultError } {
+    if from == dir || !vault_exists(from)? || !there(index_path(from))? { fail .NotABackup }
+    let text = std.text.from_utf8(read_file(header_path(from))?) catch { _ => fail .NotABackup }
+    let _ = std.json.decode<Header>(text) catch { _ => fail .NotABackup }
+    let entries = std.sys.Fs.list(std.path.join(from, "photos")) catch { e => fail disk(e) }
+    drop_copy(restore_work(dir))
+    make_dirs(restore_work(dir))?
+    [e.name.replace(".bin", "") for e in entries if e.name.ends_with(".bin")]
+}
+
+priv struct Move { from: str, to: str }
+
+/// Swaps the copied backup in. A vault already in `dir` moves to a folder beside it, whose path is
+/// returned. If any step fails, the earlier ones are undone.
+pub fn finish_restore(dir: str, from: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { VaultError } {
+    let work = restore_work(dir)
+    copy_index(from, work)?
+    let old = ""
+    let moves: Vec<Move> = []
+    if vault_exists(dir)? {
+        let base = std.path.join(dir, "replaced ${today()}")
+        old = base.clone()
+        let n: u64 = 2
+        while there(old)? {
+            old = "$base ($n)"
+            n += 1
+        }
+    }
+    let parts = ["vault.json", "index.bin", "photos", "thumbs"]
+    // Leftovers without a header aren't a vault, but they're moved aside all the same.
+    for p in parts {
+        if there(std.path.join(dir, p))? {
+            if old == "" { old = std.path.join(dir, "replaced leftovers ${std.sys.Clock.wall().ns}") }
+            moves.push(Move { from: std.path.join(dir, p), to: std.path.join(old, p) })
+        }
+    }
+    if old != "" { std.sys.Fs.make_dir_all(old) catch { e => fail disk(e) } }
+    for p in ["photos", "thumbs", "index.bin", "vault.json"] { moves.push(Move { from: std.path.join(work, p), to: std.path.join(dir, p) }) }
+    for i in 0..moves.len() {
+        std.sys.Fs.rename(moves[i].from, moves[i].to) catch { e => {
+            for back in 0..i {
+                let m = moves[i - 1 - back]
+                std.sys.Fs.rename(m.to, m.from) catch { std.sys.IoError { .. } => {} }
+            }
+            fail disk(e)
+        } }
+    }
+    drop_copy(work)
+    old
+}
+
+/// True when the vault's copy of a photo opens and is byte for byte the file at `path`.
+pub fn Vault.matches(v: Vault, id: str, path: str) -> bool needs { std.sys.Fs } {
+    let kept = v.read_photo(id) catch { _ => return false }
+    let file = read_file(path) catch { _ => return false }
+    kept == file
+}

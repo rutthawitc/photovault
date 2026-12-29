@@ -3,15 +3,18 @@ namespace photo_vault
 
 extern service DialogSys {
     fn pick_photos(mut out: [u8]) -> i64 = "photo_vault_pick_photos"
-    fn pick_folder(mut out: [u8]) -> i64 = "photo_vault_pick_folder"
+    fn pick_folder(title: [u8], mut out: [u8]) -> i64 = "photo_vault_pick_folder"
+    fn recycle(path: [u8]) -> i64 = "photo_vault_recycle"
     fn alert(text: [u8]) = "photo_vault_alert"
 }
 
 pub service Picker {
     /// Paths of the photos to import; empty when cancelled.
     fn photos() -> Vec<str>
-    /// A folder to export into; `.None` when cancelled.
-    fn folder() -> Option<str>
+    /// A folder; `.None` when cancelled.
+    fn folder(title: str) -> Option<str>
+    /// Moves a file to the Recycle Bin. False when it's still there.
+    fn recycle(path: str) -> bool
 }
 
 priv const PATHS_CAP: u64 = 1048576
@@ -28,9 +31,10 @@ pub layer Picker.Native: Picker needs { DialogSys } {
         let n = DialogSys.pick_photos(mut out)
         paths_from(out, n)
     }
-    fn folder() -> Option<str> {
+    fn recycle(path: str) -> bool { DialogSys.recycle(std.bytes.of_str(path)) == 1 }
+    fn folder(title: str) -> Option<str> {
         let out = Vec.filled<u8>(PATHS_CAP, 0)
-        let n = DialogSys.pick_folder(mut out)
+        let n = DialogSys.pick_folder(std.bytes.of_str(title), mut out)
         paths_from(out, n).get_cloned(0)
     }
 }

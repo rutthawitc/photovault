@@ -2,9 +2,12 @@
 namespace photo_vault
 
 /// Always picks the same files.
-priv layer Picker.Fixed: Picker {
+priv layer Picker.Fixed: Picker needs { std.sys.Fs } {
     fn photos() -> Vec<str> { ["/in/a.png", "/in/b.png", "/in/bad.txt"] }
-    fn folder() -> Option<str> { .Some("/out") }
+    fn folder(title: str) -> Option<str> {
+        if title.starts_with("Export") { .Some("/out") } else if title.contains("where") { .Some("/bk") } else { .Some("/bk/Photo Vault backup 1970-01-01") }
+    }
+    fn recycle(path: str) -> bool { (try std.sys.Fs.remove(path)) is .Ok(_) }
 }
 
 /// The state, and the messages the window sent. `Scene.input_with` can't call code that needs
@@ -110,6 +113,16 @@ priv fn import_all(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock
     r.press(head("import"))
     // The command queue runs the first file; the timer that asks for the rest isn't running here.
     while !r.d.s.import.waiting.is_empty() { r.send(.ImportNext) }
+    assert r.d.s.dialog is .Originals && r.d.s.originals.len() == 2
+}
+
+priv fn keep(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    r.press(panel("actions").child("cancel"))
+    assert r.d.s.dialog is .None && r.d.s.originals.is_empty()
+}
+
+priv fn finish_job(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    while !(r.d.s.job.kind is .None) { r.send(.JobNext) }
 }
 
 test "make a folder, import into it, protect it and open it again" {
@@ -122,6 +135,7 @@ test "make a folder, import into it, protect it and open it again" {
         let id = r.d.s.vault.index.folders[0].id.clone()
         assert r.d.s.filter.place == Place.Folder { id: id.clone() }
         import_all(mut r)
+        keep(mut r)
         assert r.d.s.vault.index.photos.len() == 2 && r.d.s.order.len() == 2
         assert r.d.s.note.contains("Imported 2") && r.d.s.note.contains("couldn't read 1")
 
@@ -149,6 +163,7 @@ test "hide, reveal, view, trash and erase photos" {
     provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
         let r = opened()
         import_all(mut r)
+        keep(mut r)
         let first = r.d.s.vault.index.photos[r.d.s.order[0]].id.clone()
         r.press(ui.key("root").child("body").child("main").child("grid").index(0).child(first))
         assert r.d.s.viewing == first
@@ -196,5 +211,77 @@ test "an unused vault locks itself" {
         std.sys.Clock.Test.advance(std.time.seconds(20))
         r.send(.IdleTick)
         assert r.d.s.screen is .Locked && r.d.s.vault.index.photos.is_empty()
+    }
+}
+
+test "originals go only when their encrypted copy matches" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+        let r = opened()
+        import_all(mut r)
+        std.sys.Fs.write("/in/b.png", b"edited since")?
+        r.press(panel("actions").child("submit"))
+        finish_job(mut r)
+        assert !std.sys.Fs.exists("/in/a.png")? && std.sys.Fs.exists("/in/b.png")? && std.sys.Fs.exists("/in/bad.txt")?
+        assert r.d.s.note.contains("Moved 1") && r.d.s.note.contains("1 stayed")
+        assert r.d.s.dialog is .None && r.d.s.vault.index.photos.len() == 2
+
+        // Keeping them leaves the files alone, and so does locking before choosing.
+        files()
+        r.send(.PickAll)
+        r.send(.Apply { mark: .Trash })
+        r.press(side("trash"))
+        r.send(.Show { dialog: .Erase })
+        r.send(.Submit)
+        r.press(side("all"))
+        import_all(mut r)
+        r.send(.Lock)
+        assert r.d.s.originals.is_empty() && r.d.s.dialog is .None && std.sys.Fs.exists("/in/a.png")?
+    }
+}
+
+test "back up, lose the vault, and restore" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+        let r = opened()
+        std.sys.Fs.make_dir_all("/bk")?
+        import_all(mut r)
+        keep(mut r)
+        let gone = r.d.s.vault.index.photos[0].id.clone()
+        r.press(side("settings"))
+        r.press(panel("vault").child("backup"))
+        assert r.d.s.job.kind is .Backup && r.d.s.dialog is .None
+        // Erased while the backup runs, so it mustn't be in there.
+        r.send(.JobNext)
+        r.d.s.vault.mark([gone.clone()], .Trash)?
+        r.d.s.vault.erase([gone.clone()])?
+        finish_job(mut r)
+        let made = "/bk/Photo Vault backup 1970-01-01"
+        assert r.d.s.note.contains(made) && std.sys.Fs.list("$made/photos")?.len() == 1
+        assert std.sys.Fs.list("/bk")?.len() == 1
+
+        // Locking partway leaves no unfinished copy behind.
+        r.send(.Backup)
+        r.send(.Lock)
+        assert r.d.s.job.kind is .None && std.sys.Fs.list("/bk")?.len() == 1
+
+        // Over a vault that's still there: it's kept aside.
+        r.press(gate("restore"))
+        assert r.d.s.dialog is .Restore { .. }
+        r.press(panel("actions").child("submit"))
+        finish_job(mut r)
+        assert r.d.s.screen is .Locked && r.d.s.error == ""
+        assert Vault.unlock("/v/replaced 1970-01-01", "password1")?.index.photos.len() == 1
+        assert !std.sys.Fs.exists("/v/restoring")?
+
+        // On a new PC.
+        let n = Rig.new(false)
+        n.d.s.vault = Vault.closed("/new")
+        std.sys.Fs.make_dir_all("/new")?
+        n.press(gate("restore"))
+        finish_job(mut n)
+        assert n.d.s.screen is .Locked
+        n.typing(gate("password"), "password1")
+        n.press(gate("go"))
+        assert n.d.s.screen is .Open && n.d.s.vault.index.photos.len() == 1
+        assert n.d.s.vault.read_photo(n.d.s.vault.index.photos[0].id)? == std.sys.Fs.read("/in/b.png")?
     }
 }

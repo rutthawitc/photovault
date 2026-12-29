@@ -6,6 +6,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <objbase.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <stdint.h>
 #include <string.h>
@@ -70,8 +71,40 @@ int64_t photo_vault_pick_photos(uint8_t *out, size_t cap) {
     return pick_open(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST, types, 2, L"Import photos", out, cap);
 }
 
-int64_t photo_vault_pick_folder(uint8_t *out, size_t cap) {
-    return pick_open(FOS_PICKFOLDERS, NULL, 0, L"Export photos to", out, cap);
+// Converts UTF-8 to a terminated wide string. Returns 0 if it doesn't fit.
+static int widen(const uint8_t *text, size_t len, WCHAR *out, int cap) {
+    int n = len == 0 || len > 65536 ? 0 : MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, out, cap - 1);
+    out[n] = 0;
+    return n;
+}
+
+int64_t photo_vault_pick_folder(const uint8_t *title, size_t title_len, uint8_t *out, size_t cap) {
+    WCHAR wide[256];
+    widen(title, title_len, wide, 256);
+    return pick_open(FOS_PICKFOLDERS, NULL, 0, wide, out, cap);
+}
+
+// Moves one file to the Recycle Bin. Returns 1 only if the file is gone afterwards. Where there's no
+// Recycle Bin, such as a network drive, Windows asks before deleting for good.
+int64_t photo_vault_recycle(const uint8_t *path, size_t len) {
+    static WCHAR wide[32768];
+    if (!widen(path, len, wide, 32768)) return 0;
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    IFileOperation *op = NULL;
+    IShellItem *item = NULL;
+    BOOL aborted = TRUE;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_FileOperation, NULL, CLSCTX_ALL, &IID_IFileOperation, (void **)&op))) {
+        IFileOperation_SetOwnerWindow(op, GetActiveWindow());
+        if (SUCCEEDED(IFileOperation_SetOperationFlags(op, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT |
+                                                           FOF_NOERRORUI | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE)) &&
+            SUCCEEDED(SHCreateItemFromParsingName(wide, NULL, &IID_IShellItem, (void **)&item)) &&
+            SUCCEEDED(IFileOperation_DeleteItem(op, item, NULL)) && SUCCEEDED(IFileOperation_PerformOperations(op)))
+            IFileOperation_GetAnyOperationsAborted(op, &aborted);
+        if (item) IShellItem_Release(item);
+        IFileOperation_Release(op);
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return !aborted && GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES;
 }
 
 // There's no console, so problems before the window opens are shown in a message box.
