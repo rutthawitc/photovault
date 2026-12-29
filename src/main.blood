@@ -17,20 +17,29 @@ pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if s.slideshow { sh.every("slide", std.time.seconds(4), .SlideTick) }
 }
 
+priv fn system_lang() -> Lang needs { DialogSys } { if DialogSys.is_thai() == 1 { .Th } else { .En } }
+
 priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, std.sys.Clock, DialogSys, Picker, Heic } fails { VaultError } {
     std.sys.Fs.make_dir_all(dir) catch { e => fail .Disk { detail: "${e.path} (${e.kind})" } }
+    let lang = saved_lang(dir, system_lang())
     // Two windows on one vault would overwrite each other's index.
     let held = std.sys.Fs.try_lock_path(std.path.join(dir, "vault.lock")) catch { e => fail .Disk { detail: "${e.path} (${e.kind})" } }
     let .Some(lock) = move held else {
-        DialogSys.alert(std.bytes.of_str("Photo Vault is already open."))
+        DialogSys.alert(std.bytes.of_str(tr(lang, "Photo Vault is already open.")))
         return 3
     }
     defer std.sys.Fs.Lock.release(move lock)
     let s = State.new(dir, vault_exists(dir)?, STRONG)
+    s.lang = lang
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.font(ICON_FACE, ICON_FONT)
     while r.next(mut s, shell, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let paths = take_drops()
+        if !paths.is_empty() {
+            let _ = r.send(mut s, ui.app.MAIN, .Dropped { paths: move paths }, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) })
+            r.wake_now()
+        }
         let changed = false
         let _ = r.with_window(ui.app.MAIN) { mut w => changed = sync_images(mut s, mut w) }
         if changed {
@@ -44,6 +53,6 @@ priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, s
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, DialogSys, HeicSys, Picker.Native, Heic.Native, std.sys.Host } {
-        run(vault_dir()) catch { e => { DialogSys.alert(std.bytes.of_str(e.message())); 1 } }
+        run(vault_dir()) catch { e => { DialogSys.alert(std.bytes.of_str(e.message(system_lang()))); 1 } }
     }
 }

@@ -25,12 +25,13 @@ pub enum VaultError {
     InsideVault
 }
 
-pub fn VaultError.message(e: VaultError) -> str {
-    match e {
+pub fn VaultError.message(e: VaultError, lang: Lang) -> str {
+    if e is .Disk { detail } { return fill(lang, "Couldn't read or write the vault: {0}", [detail.clone()]) }
+    tr(lang, match e {
         .WrongPassword => "That password isn't right."
         .Damaged => "This file is damaged or was changed outside Photo Vault."
         .NoRandom => "Windows couldn't supply secure random numbers."
-        .Disk { detail } => "Couldn't read or write the vault: $detail"
+        .Disk { .. } => "Couldn't read or write the vault: {0}"
         .FolderLocked => "Unlock the folder first."
         .Missing => "That item is no longer in the vault."
         .BadName => "Enter a name of up to 120 characters."
@@ -40,7 +41,7 @@ pub fn VaultError.message(e: VaultError) -> str {
         .Duplicate => "This photo is already in the vault."
         .NotABackup => "That folder isn't a finished Photo Vault backup."
         .InsideVault => "Choose a folder outside the vault, ideally on another drive."
-    }
+    })
 }
 
 /// Argon2id cost. It's stored with the vault so it can be raised later.

@@ -137,7 +137,7 @@ test "make a folder, import into it, protect it and open it again" {
         import_all(mut r)
         keep(mut r)
         assert r.d.s.vault.index.photos.len() == 2 && r.d.s.order.len() == 2
-        assert r.d.s.note.contains("Imported 2") && r.d.s.note.contains("couldn't read 1")
+        assert r.d.s.note.contains("Imported 2") && r.d.s.note.contains("Couldn't read 1")
 
         r.press(head("password"))
         r.typing(panel("password"), "folder-pass")
@@ -292,5 +292,78 @@ test "an import says when HEIC needs extensions" {
         std.sys.Fs.write("/in/bad.txt", heic_bytes())?
         import_all(mut r)
         assert r.d.s.note.contains("Imported 2.") && r.d.s.note.contains("1 HEIC photos need")
+    }
+}
+
+test "drop a folder, rotate, set a cover, zoom and switch language" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
+        let r = opened()
+        std.sys.Fs.make_dir_all("/in/deep/er")?
+        std.sys.Fs.rename("/in/b.png", "/in/deep/er/b.PNG")?
+        r.press(side("folders-head").child("new"))
+        r.typing(panel("name"), "Trash")
+        r.press(panel("actions").child("submit"))
+        r.send(.Dropped { paths: ["/in"] })
+        while !r.d.s.import.waiting.is_empty() { r.send(.ImportNext) }
+        // bad.txt isn't tried: inside a folder only names that look like photos count.
+        assert r.d.s.note == "Imported 2." && r.d.s.order.len() == 2
+        keep(mut r)
+
+        let id = r.d.s.vault.index.photos[r.d.s.order[0]].id.clone()
+        r.send(.Tap { id: id.clone() })
+        let bar = ui.key("root").child("viewer").child("bar")
+        r.press(bar.child("rotate"))
+        r.input(.Key { key: .Char { ch: 'r' } })
+        r.press(bar.child("cover"))
+        r.press(bar.child("zoom-in"))
+        assert r.d.s.lens.zoom > 1.4
+        let at = r.d.s.order[0]
+        assert r.d.s.vault.index.photos[at].turn == 2
+        assert r.d.s.vault.index.folders[0].cover == id
+        // Typing r in a dialog doesn't turn the photo behind it.
+        r.press(bar.child("rename"))
+        r.input(.Key { key: .Char { ch: 'r' } })
+        r.input(.Key { key: .Escape })
+        assert r.d.s.vault.index.photos[at].turn == 2 && r.d.s.viewing == id
+        r.input(.Key { key: .Right })
+        assert r.d.s.lens.zoom == 1.0
+
+        // Dropping while a photo is open or the vault is locked does nothing.
+        r.send(.Dropped { paths: ["/in"] })
+        assert r.d.s.import.total == 0
+        r.input(.Key { key: .Escape })
+        r.press(side("settings"))
+        r.press(panel("language").child("th"))
+        assert r.d.s.lang is .Th && r.d.s.vault.index.folders[0].name == "Trash"
+        r.send(.Escape)
+        r.send(.Lock)
+        r.send(.Dropped { paths: ["/in"] })
+        assert r.d.s.import.total == 0
+        r.press(gate("language"))
+        assert r.d.s.lang is .En && saved_lang("/v", .Th) is .En
+    }
+}
+
+test "the wheel zooms and dragging moves the open photo" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
+        let r = opened()
+        import_all(mut r)
+        keep(mut r)
+        let id = r.d.s.vault.index.photos[0].id.clone()
+        r.d.s.full = FullImage { id: id.clone(), image: ui.ImageId { raw: 1 }, w: 600.0, h: 400.0, turn: 0 }
+        r.send(.Tap { id: id.clone() })
+        r.input(.Wheel { x: 560.0, y: 400.0, dy: -40.0 })
+        r.input(.Wheel { x: 560.0, y: 400.0, dy: -40.0 })
+        assert r.d.s.lens.zoom > 1.5
+        let x = r.d.s.lens.x
+        r.input(.Down { x: 560.0, y: 400.0 })
+        r.input(.Move { x: 620.0, y: 400.0 })
+        assert r.d.s.lens.x < x
+        r.input(.Up { x: 620.0, y: 400.0 })
+        assert !r.d.s.lens.held
+        r.input(.Wheel { x: 560.0, y: 400.0, dy: 40.0 })
+        r.input(.Wheel { x: 560.0, y: 400.0, dy: 40.0 })
+        r.input(.Wheel { x: 560.0, y: 400.0, dy: 40.0 })
+        assert r.d.s.lens.zoom == 1.0
     }
 }

@@ -2,7 +2,7 @@
 namespace photo_vault
 
 pub const THUMB_SIDE: u32 = 360
-pub const VIEW_SIDE: u32 = 2560
+pub const VIEW_SIDE: u32 = 4096
 priv const MAX_PIXELS: u64 = 120000000
 
 priv fn u16_at(b: [u8], at: u64, little: bool) -> u64 {
@@ -79,6 +79,17 @@ pub fn oriented(move src: image.Image, o: u64) -> image.Image {
         }
     }
     image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move out }
+}
+
+/// Turns the picture `turn` quarters clockwise.
+pub fn turned(move src: image.Image, turn: u64) -> image.Image {
+    oriented(move src, match turn % 4 { 1 => 6, 2 => 3, 3 => 8, _ => 1 })
+}
+
+/// Names that look like photos, for picking them out of a folder.
+pub fn photo_name(path: str) -> bool {
+    let ext = std.text.lower(std.path.extension_in(.Windows, path) ?? "")
+    ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff", "tga", "qoi"].any { x => x == ext }
 }
 
 /// Reads the header only: the size as shown, after rotation.

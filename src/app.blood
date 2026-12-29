@@ -57,6 +57,19 @@ pub enum Msg {
     Page { back: bool }
     AutoLock { minutes: u64 }
     PrivateScreen
+    ImportFolder
+    /// Files and folders dropped on the window.
+    Dropped { paths: Vec<str> }
+    Rotate
+    Cover
+    /// Zooms by `by` around a point, given as a fraction of the fitted photo.
+    Zoom { by: f32, x: f32, y: f32 }
+    ZoomReset
+    Grab { x: f32, y: f32 }
+    /// The pointer moved while holding the photo, which is `w` by `h` when fitted.
+    Drag { x: f32, y: f32, w: f32, h: f32 }
+    Release
+    Speak { lang: Lang }
     WindowChanged
     /// Sent once a dialog or the lock screen has been drawn, when its field can take the keyboard.
     FocusField
@@ -68,6 +81,7 @@ pub struct Thumb {
     pub id: str
     /// None when the file couldn't be read, so it isn't tried again.
     pub image: ui.ImageId
+    pub turn: u64
 }
 
 pub struct FullImage {
@@ -75,6 +89,39 @@ pub struct FullImage {
     pub image: ui.ImageId = ui.ImageId.none()
     pub w: f32 = 0.0
     pub h: f32 = 0.0
+    pub turn: u64 = 0
+}
+
+/// How the open photo is magnified. The point `x`, `y` (fractions of the photo) stays put as it
+/// grows, so keeping both within 0 to 1 also keeps its edges out of view.
+@derive(Copy)
+pub struct Lens {
+    pub zoom: f32 = 1.0
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    /// Where the pointer last was while dragging.
+    pub held: bool = false
+    pub from_x: f32 = 0.0
+    pub from_y: f32 = 0.0
+}
+
+pub const MAX_ZOOM: f32 = 8.0
+
+priv fn unit(v: f32) -> f32 { std.num.max(std.num.min(v, 1.0), 0.0) }
+
+/// Zooms so the picture under `cx`, `cy` stays under it.
+pub fn Lens.zoomed(l: Lens, by: f32, cx: f32, cy: f32) -> Lens {
+    let z = std.num.max(std.num.min(l.zoom * by, MAX_ZOOM), 1.0)
+    if z < 1.01 { return Lens {} }
+    let u = l.x + (cx - l.x) / l.zoom
+    let v = l.y + (cy - l.y) / l.zoom
+    Lens { zoom: z, x: unit((cx - u * z) / (1.0 - z)), y: unit((cy - v * z) / (1.0 - z)), held: l.held, from_x: l.from_x, from_y: l.from_y }
+}
+
+/// Moves the picture with the pointer.
+pub fn Lens.dragged(l: Lens, x: f32, y: f32, w: f32, h: f32) -> Lens {
+    if !l.held || l.zoom <= 1.0 { return l }
+    Lens { zoom: l.zoom, held: true, from_x: x, from_y: y, x: unit(l.x + (x - l.from_x) / (w * (1.0 - l.zoom))), y: unit(l.y + (y - l.from_y) / (h * (1.0 - l.zoom))) }
 }
 
 pub struct Import {
@@ -135,6 +182,10 @@ pub struct State {
     pub retry_at: u64 = 0
     pub used_at: u64 = 0
     pub thumbs: Vec<Thumb> = []
+    /// Small pictures for folders in the sidebar.
+    pub covers: Vec<Thumb> = []
+    pub lens: Lens = Lens {}
+    pub lang: Lang = .En
     pub full: FullImage = FullImage {}
 }
 
@@ -153,11 +204,12 @@ pub fn State.new(dir: str, exists: bool, cost: Cost) -> State {
     }
 }
 
-pub fn State.page_ids(s: State) -> Vec<str> {
+/// Positions in the index of the photos on this page.
+pub fn State.page_photos(s: State) -> Vec<u64> {
     if !(s.screen is .Open) { return [] }
     let from = std.num.min(s.page * PAGE, s.order.len())
     let to = std.num.min(from + PAGE, s.order.len())
-    [s.vault.index.photos[s.order[i]].id.clone() for i in from..to]
+    [s.order[i] for i in from..to]
 }
 
 /// The photos an action applies to: the open one, else the picked ones.
@@ -214,6 +266,12 @@ priv fn lock(mut s: State) {
     close_viewer(mut s)
 }
 
+/// Shows a fixed message in the chosen language.
+priv fn tell(mut s: State, en: str, mut cmds: ui.Cmds<Msg>) {
+    let text = tr(s.lang, en)
+    say(mut s, text, mut cmds)
+}
+
 priv fn say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
     s.note = text.clone()
     s.note_n += 1
@@ -225,7 +283,9 @@ priv fn report(mut s: State, r: Result<(), VaultError>, mut cmds: ui.Cmds<Msg>) 
     match r {
         .Ok(_) => true
         .Err(e) => {
-            if s.dialog is .None && s.screen is .Open { say(mut s, e.message(), mut cmds) } else { s.error = e.message() }
+            if s.dialog is .None && s.screen is .Open { let text = e.message(s.lang)
+                say(mut s, text, mut cmds)
+            } else { s.error = e.message(s.lang) }
             false
         }
     }
@@ -265,8 +325,8 @@ priv fn show(mut s: State, move d: Dialog, mut cmds: ui.Cmds<Msg>) {
 
 /// Checks a new password and its repeat; sets the error when they won't do.
 priv fn new_password_ok(mut s: State) -> bool {
-    s.error = if s.password.text.len() < MIN_PASSWORD { "Use at least $MIN_PASSWORD characters." }
-        else if s.password.text != s.repeat.text { "The passwords don't match." }
+    s.error = if s.password.text.len() < MIN_PASSWORD { fill(s.lang, "Use at least {0} characters.", ["$MIN_PASSWORD"]) }
+        else if s.password.text != s.repeat.text { tr(s.lang, "The passwords don't match.") }
         else { "" }
     s.error == ""
 }
@@ -275,7 +335,7 @@ priv fn new_password_ok(mut s: State) -> bool {
 priv fn too_many_tries(mut s: State) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     if now < s.retry_at {
-        s.error = "Too many tries. Wait ${(s.retry_at - now) / 1000000000 + 1} seconds."
+        s.error = fill(s.lang, "Too many tries. Wait {0} seconds.", ["${(s.retry_at - now) / 1000000000 + 1}"])
         return true
     }
     false
@@ -311,7 +371,7 @@ priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys
             if !new_password_ok(mut s) { return }
             match try Vault.create(s.vault.dir, s.password.text, s.cost) {
                 .Ok(v) => enter(mut s, v)
-                .Err(e) => s.error = e.message()
+                .Err(e) => s.error = e.message(s.lang)
             }
             return
         }
@@ -319,7 +379,7 @@ priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys
             if too_many_tries(mut s) { return }
             match try Vault.unlock(s.vault.dir, s.password.text) {
                 .Ok(v) => { tried(mut s, true); enter(mut s, v) }
-                .Err(e) => { tried(mut s, !(e is .WrongPassword)); s.error = e.message() }
+                .Err(e) => { tried(mut s, !(e is .WrongPassword)); s.error = e.message(s.lang) }
             }
             return
         }
@@ -331,7 +391,7 @@ priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys
             let made = try s.vault.create_folder(name)
             match made {
                 .Ok(id) => { s.filter.place = .Folder { id: id.clone() }; true }
-                .Err(e) => { s.error = e.message(); false }
+                .Err(e) => { s.error = e.message(s.lang); false }
             }
         }
         .RenameFolder { id } => { let r = try s.vault.rename_folder(id, name); report(mut s, r, mut cmds) }
@@ -374,7 +434,7 @@ priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys
             let r = try s.vault.change_password(old, new)
             tried(mut s, !(r is .Err(.WrongPassword)))
             let ok = report(mut s, r, mut cmds)
-            if ok { say(mut s, "Password changed.", mut cmds) }
+            if ok { tell(mut s, "Password changed.", mut cmds) }
             ok
         }
         .Originals => {
@@ -416,13 +476,41 @@ priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, st
         cmds.after(std.time.millis(1), .ImportNext)
         return
     }
-    let text = "Imported ${s.import.added}"
-    if s.import.skipped > 0 { text.push(", skipped ${s.import.skipped} already here") }
-    if s.import.failed > 0 { text.push(", couldn't read ${s.import.failed}") }
-    text.push(".")
-    if s.import.no_heic > 0 { text.push(" ${s.import.no_heic} HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store.") }
+    let text = fill(s.lang, "Imported {0}.", ["${s.import.added}"])
+    for (n, en) in [
+        (s.import.skipped, "Skipped {0} already here."), (s.import.failed, "Couldn't read {0}.")
+        (s.import.no_heic, "{0} HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store.")
+    ] {
+        if n > 0 { text.push(" "); text.push(fill(s.lang, en, ["$n"])) }
+    }
     s.import = Import {}
     say(mut s, text, mut cmds)
+}
+
+/// Files stay as they are; folders become the photos in them and their subfolders.
+priv fn gather(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in paths {
+        let is_dir = (try std.sys.Fs.list(p)) is .Ok(_)
+        if !is_dir {
+            out.push(p.clone())
+            continue
+        }
+        if (try std.fs_ops.walk_dir_report(p)) is .Ok(found) {
+            for e in found.entries { if !e.is_dir && photo_name(e.path) { out.push(e.path.clone()) } }
+        }
+    }
+    out
+}
+
+priv fn start_import(mut s: State, paths: Vec<str>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if paths.is_empty() { return }
+    if busy(s) { tell(mut s, "Wait for the current task to finish.", mut cmds); return }
+    let files = gather(paths)
+    if files.is_empty() { tell(mut s, "No photos found there.", mut cmds); return }
+    let folder = if s.filter.place is .Folder { id } { id.clone() } else { "" }
+    s.import = Import { total: files.len(), waiting: move files, folder: move folder }
+    cmds.send(.ImportNext)
 }
 
 pub fn busy(s: State) -> bool { s.import.total > 0 || !(s.job.kind is .None) }
@@ -433,20 +521,20 @@ priv fn start_job(mut s: State, kind: JobKind, move ids: Vec<str>, path: str, mu
 }
 
 priv fn start_backup(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock, Picker } {
-    let .Some(parent) = Picker.folder("Choose where to keep the backup") else { return }
+    let .Some(parent) = Picker.folder(tr(s.lang, "Choose where to keep the backup")) else { return }
     match try s.vault.begin_backup(parent) {
         .Ok(path) => {
             close_dialog(mut s)
             start_job(mut s, .Backup, [p.id.clone() for p in s.vault.index.photos], path, mut cmds)
         }
-        .Err(e) => s.error = e.message()
+        .Err(e) => s.error = e.message(s.lang)
     }
 }
 
 priv fn start_restore(mut s: State, from: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     match try begin_restore(s.vault.dir, from) {
         .Ok(ids) => start_job(mut s, .Restore, move ids, from, mut cmds)
-        .Err(e) => s.error = e.message()
+        .Err(e) => s.error = e.message(s.lang)
     }
 }
 
@@ -490,23 +578,22 @@ priv fn job_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sy
             for id in now { let _ = live.insert(id.clone()) }
             for id in s.job.done.items() { if !live.contains(id) { drop_photo(backup_work(s.job.path), id) } }
             s.vault.finish_backup(s.job.path)?
-            text = "Backup saved to ${s.job.path}."
-            if failed > 0 { text.push(" $failed photos couldn't be copied, because their files are damaged or missing.") }
+            text = fill(s.lang, "Backup saved to {0}.", [s.job.path.clone()])
+            if failed > 0 { text.push(" "); text.push(fill(s.lang, "{0} photos couldn't be copied, because their files are damaged or missing.", ["$failed"])) }
         }
         .Restore => {
             let old = finish_restore(s.vault.dir, s.job.path)?
             s.vault = Vault.closed(s.vault.dir)
             s.screen = .Locked
-            text = "Backup restored. Use the password it was made with."
-            if failed > 0 { text.push(" $failed photos in it couldn't be read.") }
-            if old != "" { text.push(" The earlier vault is in $old.") }
+            text = tr(s.lang, "Backup restored. Use the password it was made with.")
+            if failed > 0 { text.push(" "); text.push(fill(s.lang, "{0} photos in it couldn't be read.", ["$failed"])) }
+            if old != "" { text.push(" "); text.push(fill(s.lang, "The earlier vault is in {0}.", [old.clone()])) }
             focus_soon(mut cmds)
         }
         .Recycle => {
             s.originals = []
-            text = "Moved $good to the Recycle Bin. Empty it to finish."
-            if good == 0 { text = "No originals were moved." }
-            if failed > 0 { text.push(" $failed stayed where they were, because they couldn't be checked or moved.") }
+            text = if good == 0 { tr(s.lang, "No originals were moved.") } else { fill(s.lang, "Moved {0} to the Recycle Bin. Empty it to finish.", ["$good"]) }
+            if failed > 0 { text.push(" "); text.push(fill(s.lang, "{0} stayed where they were, because they couldn't be checked or moved.", ["$failed"])) }
         }
         .None => return
     }
@@ -524,7 +611,7 @@ priv fn job_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.s
         }
     }
     if step is .Err(e) {
-        let text = e.message()
+        let text = e.message(s.lang)
         stop_job(mut s)
         if s.screen is .Open { say(mut s, text, mut cmds) } else { s.error = move text }
     }
@@ -533,16 +620,19 @@ priv fn job_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.s
 priv fn export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Picker } {
     let ids = s.targets()
     if ids.is_empty() { return }
-    let .Some(dir) = Picker.folder("Export photos to") else { return }
+    let .Some(dir) = Picker.folder(tr(s.lang, "Export photos to")) else { return }
     let saved: u64 = 0
     for id in ids {
         match try s.vault.export(id, dir) {
             .Ok(_) => saved += 1
-            .Err(e) => { say(mut s, "Exported $saved of ${ids.len()}. ${e.message()}", mut cmds); return }
+            .Err(e) => { let text = "${fill(s.lang, "Exported {0} of {1}.", ["$saved", "${ids.len()}"])} ${e.message(s.lang)}"
+                say(mut s, text, mut cmds)
+                return }
         }
     }
     s.picked = []
-    say(mut s, "Exported $saved to $dir. These copies aren't encrypted.", mut cmds)
+    let text = fill(s.lang, "Exported {0} to {1}. These copies aren't encrypted.", ["$saved", dir.clone()])
+    say(mut s, text, mut cmds)
 }
 
 /// True for messages the app sends itself, which don't count as someone using it.
@@ -552,6 +642,7 @@ priv fn automatic(m: Msg) -> bool {
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     let now = std.sys.Clock.now()
+    let was_viewing = s.viewing.clone()
     if !automatic(msg) || s.slideshow || busy(s) { s.used_at = now }
     match move msg {
         .EditPassword { change } => s.password.apply(change)
@@ -587,18 +678,34 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .HideFolder { id, hidden } => { let r = try s.vault.hide_folder(id, hidden); let _ = report(mut s, r, mut cmds) }
         .Conceal => s.filter.reveal = false
         .Import => {
-            if busy(s) { say(mut s, "Wait for the current task to finish.", mut cmds); return }
-            let paths = Picker.photos()
-            if paths.is_empty() { return }
-            let folder = if s.filter.place is .Folder { id } { id.clone() } else { "" }
-            s.import = Import { total: paths.len(), waiting: move paths, folder: move folder }
-            cmds.send(.ImportNext)
+            if busy(s) { tell(mut s, "Wait for the current task to finish.", mut cmds); return }
+            start_import(mut s, Picker.photos(), mut cmds)
+        }
+        .ImportFolder => {
+            if busy(s) { tell(mut s, "Wait for the current task to finish.", mut cmds); return }
+            if Picker.folder(tr(s.lang, "Choose a folder of photos")) is .Some(dir) { start_import(mut s, [dir.clone()], mut cmds) }
+        }
+        .Dropped { paths } => if s.screen is .Open && s.dialog is .None && s.viewing == "" { start_import(mut s, paths, mut cmds) }
+        .Rotate => if s.viewing != "" && s.dialog is .None { let id = s.viewing.clone(); let r = try s.vault.turn_photo(id); let _ = report(mut s, r, mut cmds); s.lens = Lens {} }
+        .Cover => {
+            let ids = s.targets()
+            if ids.len() == 1 { let r = try s.vault.toggle_cover(ids[0]); if report(mut s, r, mut cmds) { s.picked = [] } }
+        }
+        .Zoom { by, x, y } => if s.dialog is .None { s.lens = s.lens.zoomed(by, x, y) }
+        .ZoomReset => s.lens = Lens {}
+        .Grab { x, y } => { s.lens.held = true; s.lens.from_x = x; s.lens.from_y = y }
+        .Drag { x, y, w, h } => s.lens = s.lens.dragged(x, y, w, h)
+        .Release => s.lens.held = false
+        .Speak { lang } => {
+            s.lang = lang
+            s.error = ""
+            if (try save_lang(s.vault.dir, lang)) is .Err(e) { s.error = e.message(s.lang) }
         }
         .ImportNext => import_next(mut s, mut cmds)
-        .Backup => if busy(s) { s.error = "Wait for the current task to finish." } else { start_backup(mut s, mut cmds) }
+        .Backup => if busy(s) { s.error = tr(s.lang, "Wait for the current task to finish.") } else { start_backup(mut s, mut cmds) }
         .Restore => {
             if busy(s) { return }
-            let .Some(from) = Picker.folder("Choose a Photo Vault backup") else { return }
+            let .Some(from) = Picker.folder(tr(s.lang, "Choose a Photo Vault backup")) else { return }
             if s.screen is .Locked { show(mut s, .Restore { from: move from }, mut cmds) }
             else { clear_fields(mut s); start_restore(mut s, from, mut cmds) }
         }
@@ -620,8 +727,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 let r = try s.vault.mark(ids, mark)
                 if report(mut s, r, mut cmds) {
                     s.picked = []
-                    if mark is .Trash { say(mut s, "Moved to Trash.", mut cmds) }
-                    if mark is .Hide { say(mut s, "Hidden. Open Hidden and enter your password to see it.", mut cmds) }
+                    if mark is .Trash { tell(mut s, "Moved to Trash.", mut cmds) }
+                    if mark is .Hide { tell(mut s, "Hidden. Open Hidden and enter your password to see it.", mut cmds) }
                 } else { s.viewing = move was }
             }
         }
@@ -650,5 +757,6 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .ClearNote { n } => if n == s.note_n { s.note = "" }
     }
     refresh(mut s)
+    if s.viewing != was_viewing { s.lens = Lens {} }
     if s.screen is .Open && s.dialog is .None && s.viewing == "" && !busy(s) && !s.originals.is_empty() { s.dialog = .Originals }
 }

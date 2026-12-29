@@ -227,3 +227,75 @@ test "HEIC photos are found by content and kept as they were" {
         assert image.decode(v.read_thumb(id)?, image.Caps.default())?.w == THUMB_SIDE
     }
 }
+
+test "a vault from before rotation and covers still opens" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
+        let v = Vault.create("/v", "pw", QUICK)?
+        let old = "{\"version\":1,\"folders\":[{\"id\":\"f\",\"name\":\"F\",\"created\":1,\"hidden\":false,\"lock\":null}],\"photos\":[{\"id\":\"p\",\"folder\":\"f\",\"name\":\"a.png\",\"bytes\":1,\"w\":2,\"h\":1,\"added\":1,\"digest\":\"\",\"key\":\"\",\"favorite\":true,\"hidden\":false,\"trashed\":0}],\"auto_lock\":5,\"private_screen\":true}"
+        std.sys.Fs.write("/v/index.bin", seal(v.key, "index", std.bytes.of_str(old))?)?
+        let w = Vault.unlock("/v", "pw")?
+        assert w.index.photos[0].favorite && w.index.photos[0].turn == 0 && w.index.folders[0].cover == ""
+        for _ in 0..5u64 { w.turn_photo("p")? }
+        w.toggle_cover("p")?
+        let x = Vault.unlock("/v", "pw")?
+        assert x.index.photos[0].turn == 1 && x.cover_of(0, false) is .Some(_)
+        // Never shown for a photo that's hidden, in the trash or behind a folder password.
+        x.mark(["p"], .Hide)?
+        assert x.cover_of(0, false) is .None && x.cover_of(0, true) is .Some(_)
+        x.mark(["p"], .Unhide)?
+        x.mark(["p"], .Trash)?
+        assert x.cover_of(0, true) is .None
+        x.mark(["p"], .Restore)?
+        x.index.folders[0].lock = .Some(FolderLock { salt: "", wrapped: "" })
+        assert x.cover_of(0, true) is .None
+        x.index.folders[0].lock = .None
+        x.toggle_cover("p")?
+        assert x.index.folders[0].cover == ""
+    }
+}
+
+priv fn near(a: f32, b: f32) -> bool { a - b < 0.001 && b - a < 0.001 }
+
+test "zoom keeps the point under the pointer and stays on the photo" {
+    let l = Lens {}.zoomed(2.0, 0.25, 0.75)
+    assert near(l.zoom, 2.0) && near(l.x, 0.25) && near(l.y, 0.75)
+    // The part of the photo under 0.5 before is still under 0.5 after.
+    let before = l.x + (0.5 - l.x) / l.zoom
+    let m = l.zoomed(1.5, 0.5, 0.5)
+    assert near(before, m.x + (0.5 - m.x) / m.zoom)
+    assert near(m.zoomed(100.0, 0.5, 0.5).zoom, MAX_ZOOM) && near(m.zoomed(0.01, 0.0, 0.0).zoom, 1.0)
+    let h = Lens { zoom: 2.0, held: true, from_x: 100.0, from_y: 100.0 }
+    let d = h.dragged(120.0, 100.0, 200.0, 200.0)
+    // Twenty points right, out of the 200 extra the photo has when doubled.
+    assert near(d.x, 0.4) && near(d.y, 0.5) && near(d.dragged(9000.0, 100.0, 200.0, 200.0).x, 0.0)
+}
+
+test "photos are named after the file, not its path" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
+        let v = Vault.create("/v", "pw", QUICK)?
+        let path = "C:\\Users\\me\\My.Photos\\วันหยุด 1.heic"
+        std.sys.Fs.make_dir_all("C:\\Users\\me\\My.Photos")?
+        std.sys.Fs.write(path, heic_bytes())?
+        let id = v.import(path, "")?
+        assert v.index.photos[0].name == "วันหยุด 1.heic"
+        assert photo_name("C:\\a.b\\C.JPG") && !photo_name("C:\\a.jpg\\notes")
+        // Names saved by earlier versions are put right, and others are left alone.
+        v.index.photos[0].name = path
+        v.turn_photo(id)?
+        assert Vault.unlock("/v", "pw")?.index.photos[0].name == "วันหยุด 1.heic"
+        v.index.photos[0].name = "a\\b/c.jpg"
+        v.turn_photo(id)?
+        assert Vault.unlock("/v", "pw")?.index.photos[0].name == "a\\b/c.jpg"
+    }
+}
+
+test "text is translated and filled in" {
+    assert tr(.Th, "Trash") == "ถังขยะ" && tr(.En, "Trash") == "Trash" && tr(.Th, "nope") == "nope"
+    assert fill(.En, "Page {0} of {1}", ["{1}", "2"]) == "Page {1} of 2"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v")?
+        assert saved_lang("/v", .Th) is .Th
+        save_lang("/v", .En)?
+        assert saved_lang("/v", .Th) is .En
+    }
+}

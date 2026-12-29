@@ -1,52 +1,75 @@
 /// Decrypts and uploads the pictures the current view needs, and frees the rest.
 namespace photo_vault
 
-/// How many thumbnails to load between frames, so scrolling and typing stay smooth.
+/// How many small pictures to load between frames, so scrolling and typing stay smooth.
 priv const PER_TURN: u64 = 6
+priv const COVER_SIDE: u32 = 64
+/// The window holds at most 256 images, and a page of thumbnails takes 60.
+priv const MAX_COVERS: u64 = 120
 
-pub fn sync_images(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs, Heic } {
-    let wanted = s.page_ids()
+priv struct Want { id: str, turn: u64 }
+
+priv fn want(p: Photo) -> Want { Want { id: p.id.clone(), turn: p.turn } }
+
+/// Makes `have` match `wanted`. Returns the new list and whether anything changed.
+priv fn sync_small(s: State, move have: Vec<Thumb>, wanted: Vec<Want>, side: u32, mut w: ui.Window) -> (Vec<Thumb>, bool) needs { ui.WindowHost, std.sys.Fs } {
     let changed = false
-    let i: u64 = 0
-    while i < s.thumbs.len() {
-        if wanted.contains(s.thumbs[i].id) {
-            i += 1
-            continue
+    let kept: Vec<Thumb> = []
+    for t in move have {
+        if wanted.any({ x => x.id == t.id && x.turn == t.turn }) { kept.push(move t) } else {
+            w.release_image(t.image)
+            changed = true
         }
-        w.release_image(s.thumbs[i].image)
-        let _ = s.thumbs.swap_remove(i) catch { _ => break }
-        changed = true
-    }
-    if s.full.id != s.viewing {
-        w.release_image(s.full.image)
-        s.full = FullImage {}
-        if s.viewing != "" {
-            s.full.id = s.viewing.clone()
-            if (try load_full(s)) is .Ok(pic) {
-                s.full.image = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64())
-                s.full.w = pic.w.to_f32()
-                s.full.h = pic.h.to_f32()
-            }
-        }
-        changed = true
     }
     let loaded: u64 = 0
-    for id in wanted {
+    for x in wanted {
         if loaded == PER_TURN { break }
-        if s.thumbs.any({ x => x.id == id }) { continue }
+        if kept.any({ t => t.id == x.id }) { continue }
         let slot = ui.ImageId.none()
-        if (try load_thumb(s, id)) is .Ok(pic) { slot = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()) }
-        s.thumbs.push(Thumb { id: id.clone(), image: slot })
+        if (try load_thumb(s, x.id, x.turn, side)) is .Ok(pic) { slot = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()) }
+        kept.push(Thumb { id: x.id.clone(), image: slot, turn: x.turn })
         loaded += 1
         changed = true
     }
-    changed
+    (move kept, changed)
 }
 
-priv fn load_full(s: State) -> image.Image needs { std.sys.Fs, Heic } fails { VaultError } {
-    fitted(s.vault.read_photo(s.viewing)?, VIEW_SIDE)?
+pub fn sync_images(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs, Heic } {
+    let page = [want(s.vault.index.photos[i]) for i in s.page_photos()]
+    let (thumbs, a) = sync_small(s, std.mem.take(mut s.thumbs), page, THUMB_SIDE, mut w)
+    s.thumbs = move thumbs
+    let faces: Vec<Want> = []
+    if s.screen is .Open {
+        for f in 0..std.num.min(s.vault.index.folders.len(), MAX_COVERS) {
+            if s.vault.cover_of(f, s.filter.reveal) is .Some(at) { faces.push(want(s.vault.index.photos[at])) }
+        }
+    }
+    let (covers, b) = sync_small(s, std.mem.take(mut s.covers), faces, COVER_SIDE, mut w)
+    s.covers = move covers
+
+    let turn: u64 = 0
+    if s.viewing != "" && s.vault.index.photo_at(s.viewing) is .Some(at) { turn = s.vault.index.photos[at].turn }
+    if s.full.id == s.viewing && s.full.turn == turn { return a || b }
+    w.release_image(s.full.image)
+    s.full = FullImage {}
+    if s.viewing != "" {
+        s.full.id = s.viewing.clone()
+        s.full.turn = turn
+        if (try load_full(s, turn)) is .Ok(pic) {
+            s.full.image = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64())
+            s.full.w = pic.w.to_f32()
+            s.full.h = pic.h.to_f32()
+        }
+    }
+    true
 }
 
-priv fn load_thumb(s: State, id: str) -> image.Image needs { std.sys.Fs } fails { VaultError } {
-    image.decode(s.vault.read_thumb(id)?, image.Caps.default()) catch { _ => fail .Damaged }
+priv fn load_full(s: State, turn: u64) -> image.Image needs { std.sys.Fs, Heic } fails { VaultError } {
+    turned(fitted(s.vault.read_photo(s.viewing)?, VIEW_SIDE)?, turn)
+}
+
+priv fn load_thumb(s: State, id: str, turn: u64, side: u32) -> image.Image needs { std.sys.Fs } fails { VaultError } {
+    let pic = image.decode(s.vault.read_thumb(id)?, image.Caps.default()) catch { _ => fail .Damaged }
+    if side < pic.w { pic = image.resize(pic, side, side) catch { _ => fail .Damaged } }
+    turned(move pic, turn)
 }

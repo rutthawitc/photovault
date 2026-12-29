@@ -1,0 +1,205 @@
+/// The app's text in English and Thai. English is the key, so a missing translation shows English.
+namespace photo_vault
+
+@derive(Copy, Eq)
+pub enum Lang { En, Th }
+
+pub fn tr(lang: Lang, en: str) -> str { if lang is .Th { thai(en) } else { en.clone() } }
+
+/// Translates `en`, then puts `args` where it says `{0}`, `{1}` and so on.
+pub fn fill(lang: Lang, en: str, args: Vec<str>) -> str {
+    // Split on the marks rather than replacing them, so a name containing "{1}" stays as it is.
+    let text = tr(lang, en)
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != '{' { continue }
+        out.push(text[from..i])
+        out.push(args[(text.byte(i + 1) - '0').to_u64()])
+        from = i + 3
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+priv fn language_path(dir: str) -> str { std.path.join(dir, "language") }
+
+/// The chosen language. It's kept outside the encrypted index because the password screen needs it.
+pub fn saved_lang(dir: str, system: Lang) -> Lang needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(language_path(dir)) catch { std.sys.IoError { .. } => return system }
+    if bytes == b"th" { .Th } else if bytes == b"en" { .En } else { system }
+}
+
+pub fn save_lang(dir: str, lang: Lang) needs { std.sys.Fs } fails { VaultError } {
+    write_file(language_path(dir), if lang is .Th { b"th" } else { b"en" })?
+}
+
+priv fn thai(en: str) -> str {
+    match en {
+        "All photos" => "รูปทั้งหมด"
+        "Favorites" => "รายการโปรด"
+        "Not in a folder" => "ไม่อยู่ในโฟลเดอร์"
+        "Hidden" => "ที่ซ่อนไว้"
+        "Trash" => "ถังขยะ"
+        "Folders" => "โฟลเดอร์"
+        "No folders yet" => "ยังไม่มีโฟลเดอร์"
+        "Cover hidden items" => "ปิดรายการที่ซ่อน"
+        "Settings" => "การตั้งค่า"
+        "Lock vault" => "ล็อกตู้เซฟ"
+        "Password" => "รหัสผ่าน"
+        "Repeat password" => "รหัสผ่านอีกครั้ง"
+        "Create your vault" => "สร้างตู้เซฟของคุณ"
+        "Photo Vault is locked" => "Photo Vault ล็อกอยู่"
+        "Photos are encrypted with this password.\nIt can't be recovered if you forget it." => "รูปจะถูกเข้ารหัสด้วยรหัสผ่านนี้\nหากลืมจะกู้คืนไม่ได้"
+        "Create vault" => "สร้างตู้เซฟ"
+        "Unlock" => "ปลดล็อก"
+        "Restore from a backup" => "กู้คืนจากข้อมูลสำรอง"
+        "Restoring your backup" => "กำลังกู้คืนข้อมูลสำรอง"
+        "Copying photos" => "กำลังคัดลอกรูป"
+        "New folder" => "โฟลเดอร์ใหม่"
+        "Empty Trash" => "ล้างถังขยะ"
+        "Import" => "นำเข้า"
+        "Import a folder" => "นำเข้าทั้งโฟลเดอร์"
+        "Encrypting" => "กำลังเข้ารหัส"
+        "Backing up" => "กำลังสำรองข้อมูล"
+        "Checking and moving originals" => "กำลังตรวจสอบและย้ายไฟล์ต้นฉบับ"
+        "Rename folder" => "เปลี่ยนชื่อโฟลเดอร์"
+        "Unhide folder" => "เลิกซ่อนโฟลเดอร์"
+        "Hide folder" => "ซ่อนโฟลเดอร์"
+        "Change folder password" => "เปลี่ยนรหัสผ่านโฟลเดอร์"
+        "Set folder password" => "ตั้งรหัสผ่านโฟลเดอร์"
+        "Lock folder" => "ล็อกโฟลเดอร์"
+        "Delete folder" => "ลบโฟลเดอร์"
+        "Search by name" => "ค้นหาตามชื่อ"
+        "Newest" => "ใหม่สุด"
+        "Oldest" => "เก่าสุด"
+        "Name" => "ชื่อ"
+        "Largest" => "ใหญ่สุด"
+        "Restore" => "กู้คืน"
+        "Delete forever" => "ลบถาวร"
+        "Remove from Favorites" => "นำออกจากรายการโปรด"
+        "Add to Favorites" => "เพิ่มในรายการโปรด"
+        "Unhide" => "เลิกซ่อน"
+        "Hide" => "ซ่อน"
+        "Move" => "ย้าย"
+        "Export" => "ส่งออก"
+        "Move to Trash" => "ย้ายไปถังขยะ"
+        "Clear selection" => "ล้างการเลือก"
+        "{0} selected" => "เลือกแล้ว {0} รูป"
+        "Select all {0}" => "เลือกทั้งหมด {0} รูป"
+        "Select {0}" => "เลือก {0}"
+        "{0}: {1} of {2}" => "{0}: {1} จาก {2}"
+        "No matches" => "ไม่พบรูป"
+        "No photo here has a name like that." => "ไม่มีรูปที่ชื่อตรงกับคำค้นหา"
+        "No favorites yet" => "ยังไม่มีรายการโปรด"
+        "Open a photo and choose the star to keep it here." => "เปิดรูปแล้วกดดาวเพื่อเก็บไว้ที่นี่"
+        "Nothing hidden" => "ไม่มีรูปที่ซ่อนไว้"
+        "Select photos and choose Hide to keep them out of every other view." => "เลือกรูปแล้วกด ซ่อน เพื่อไม่ให้แสดงในหน้าอื่น"
+        "Trash is empty" => "ถังขยะว่างเปล่า"
+        "Photos you delete wait here until you empty it." => "รูปที่ลบจะอยู่ที่นี่จนกว่าจะล้างถังขยะ"
+        "No photos here" => "ยังไม่มีรูปที่นี่"
+        "Import photos, or drop them on this window, to encrypt a copy." => "กด นำเข้า หรือลากรูปมาวางในหน้าต่างนี้ เพื่อเข้ารหัสสำเนาเก็บไว้"
+        "Previous page" => "หน้าก่อนหน้า"
+        "Next page" => "หน้าถัดไป"
+        "Page {0} of {1}" => "หน้า {0} จาก {1}"
+        "Can't read" => "อ่านไม่ได้"
+        "Close photo" => "ปิดรูป"
+        "{0} × {1}, {2}, added {3}" => "{0} × {1}, {2}, เพิ่มเมื่อ {3}"
+        "Rename photo" => "เปลี่ยนชื่อรูป"
+        "Pause slideshow" => "หยุดสไลด์โชว์"
+        "Play slideshow" => "เล่นสไลด์โชว์"
+        "Rotate" => "หมุนรูป"
+        "Zoom in" => "ซูมเข้า"
+        "Zoom out" => "ซูมออก"
+        "Use as folder cover" => "ใช้เป็นปกโฟลเดอร์"
+        "Remove as folder cover" => "เลิกใช้เป็นปกโฟลเดอร์"
+        "Previous photo" => "รูปก่อนหน้า"
+        "Next photo" => "รูปถัดไป"
+        "Decrypting" => "กำลังถอดรหัส"
+        "This photo can't be read. Its file is damaged or missing." => "อ่านรูปนี้ไม่ได้ ไฟล์เสียหายหรือหายไป"
+        "Delete this folder?" => "ลบโฟลเดอร์นี้หรือไม่"
+        "Set a folder password" => "ตั้งรหัสผ่านโฟลเดอร์"
+        "Unlock folder" => "ปลดล็อกโฟลเดอร์"
+        "Move to" => "ย้ายไปที่"
+        "Delete forever?" => "ลบถาวรหรือไม่"
+        "Change vault password" => "เปลี่ยนรหัสผ่านตู้เซฟ"
+        "Show hidden items" => "แสดงรายการที่ซ่อน"
+        "Remove the originals?" => "นำไฟล์ต้นฉบับออกหรือไม่"
+        "Replace this vault?" => "แทนที่ตู้เซฟนี้หรือไม่"
+        "Cancel" => "ยกเลิก"
+        "Create folder" => "สร้างโฟลเดอร์"
+        "Rename" => "เปลี่ยนชื่อ"
+        "Its photos move to Trash, where you can restore them." => "รูปในโฟลเดอร์จะย้ายไปถังขยะ และกู้คืนได้จากที่นั่น"
+        "Leave both fields empty to remove the password." => "เว้นว่างทั้งสองช่องเพื่อยกเลิกรหัสผ่าน"
+        "Photos in this folder will need this password as well.\nIt can't be recovered if you forget it." => "ต้องใช้รหัสผ่านนี้ด้วยเพื่อดูรูปในโฟลเดอร์\nหากลืมจะกู้คืนไม่ได้"
+        "New folder password" => "รหัสผ่านใหม่ของโฟลเดอร์"
+        "Remove password" => "ยกเลิกรหัสผ่าน"
+        "Set password" => "ตั้งรหัสผ่าน"
+        "Folder password" => "รหัสผ่านโฟลเดอร์"
+        "Enter your vault password." => "ใส่รหัสผ่านตู้เซฟ"
+        "Vault password" => "รหัสผ่านตู้เซฟ"
+        "Show" => "แสดง"
+        "Current password" => "รหัสผ่านปัจจุบัน"
+        "New password" => "รหัสผ่านใหม่"
+        "Repeat new password" => "รหัสผ่านใหม่อีกครั้ง"
+        "Change password" => "เปลี่ยนรหัสผ่าน"
+        "This photo will be erased from the vault. You can't undo this." => "รูปนี้จะถูกลบออกจากตู้เซฟ และเรียกคืนไม่ได้"
+        "{0} photos will be erased from the vault. You can't undo this." => "รูป {0} รูปจะถูกลบออกจากตู้เซฟ และเรียกคืนไม่ได้"
+        "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first." => "รูปต้นฉบับที่นำเข้ายังอยู่ในเครื่องนี้โดยไม่ได้เข้ารหัส ต้องการย้ายไปถังรีไซเคิลหรือไม่ แอปจะตรวจสอบสำเนาที่เข้ารหัสก่อนย้าย"
+        "The {0} photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first." => "รูปต้นฉบับ {0} รูปที่นำเข้ายังอยู่ในเครื่องนี้โดยไม่ได้เข้ารหัส ต้องการย้ายไปถังรีไซเคิลหรือไม่ แอปจะตรวจสอบสำเนาที่เข้ารหัสทุกรูปก่อนย้าย"
+        "Anyone can still open them until you empty the Recycle Bin." => "คนอื่นยังเปิดดูได้จนกว่าคุณจะล้างถังรีไซเคิล"
+        "Keep originals" => "เก็บต้นฉบับไว้"
+        "Move to Recycle Bin" => "ย้ายไปถังรีไซเคิล"
+        "The backup in {0} takes the place of the vault on this PC." => "ข้อมูลสำรองใน {0} จะแทนที่ตู้เซฟในเครื่องนี้"
+        "The current vault isn't deleted. It moves to a folder named \"replaced\" inside {0}." => "ตู้เซฟปัจจุบันจะไม่ถูกลบ แต่จะย้ายไปโฟลเดอร์ชื่อ \"replaced\" ใน {0}"
+        "Restore backup" => "กู้คืนข้อมูลสำรอง"
+        "Lock after no clicks or typing for" => "ล็อกเมื่อไม่ได้คลิกหรือพิมพ์นาน"
+        "Never" => "ไม่ล็อก"
+        "{0} min" => "{0} นาที"
+        "Keep out of screenshots and screen sharing" => "ไม่ให้ติดในภาพหน้าจอและการแชร์หน้าจอ"
+        "Back up vault" => "สำรองข้อมูล"
+        "Vault folder: {0}" => "ที่เก็บตู้เซฟ: {0}"
+        "Done" => "เสร็จสิ้น"
+        "Use at least {0} characters." => "ใช้อย่างน้อย {0} ตัวอักษร"
+        "The passwords don't match." => "รหัสผ่านไม่ตรงกัน"
+        "Too many tries. Wait {0} seconds." => "ลองผิดหลายครั้งเกินไป รออีก {0} วินาที"
+        "Password changed." => "เปลี่ยนรหัสผ่านแล้ว"
+        "Imported {0}." => "นำเข้าแล้ว {0} รูป"
+        "Skipped {0} already here." => "ข้าม {0} รูปที่มีอยู่แล้ว"
+        "Couldn't read {0}." => "อ่านไม่ได้ {0} ไฟล์"
+        "{0} HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store." => "รูป HEIC {0} รูปต้องใช้ส่วนขยาย HEIF Image และ HEVC Video จาก Microsoft Store"
+        "No photos found there." => "ไม่พบรูปในนั้น"
+        "Choose a folder of photos" => "เลือกโฟลเดอร์รูป"
+        "Choose where to keep the backup" => "เลือกที่เก็บข้อมูลสำรอง"
+        "Choose a Photo Vault backup" => "เลือกข้อมูลสำรองของ Photo Vault"
+        "Export photos to" => "ส่งออกรูปไปที่"
+        "Wait for the current task to finish." => "รอให้งานปัจจุบันเสร็จก่อน"
+        "Backup saved to {0}." => "สำรองข้อมูลไว้ที่ {0} แล้ว"
+        "{0} photos couldn't be copied, because their files are damaged or missing." => "คัดลอกไม่ได้ {0} รูป เพราะไฟล์เสียหายหรือหายไป"
+        "Backup restored. Use the password it was made with." => "กู้คืนแล้ว ใช้รหัสผ่านเดิมตอนที่สำรองข้อมูล"
+        "{0} photos in it couldn't be read." => "อ่านไม่ได้ {0} รูปในข้อมูลสำรอง"
+        "The earlier vault is in {0}." => "ตู้เซฟเดิมอยู่ใน {0}"
+        "Moved {0} to the Recycle Bin. Empty it to finish." => "ย้าย {0} รูปไปถังรีไซเคิลแล้ว ล้างถังเพื่อลบให้เสร็จ"
+        "No originals were moved." => "ไม่มีไฟล์ต้นฉบับถูกย้าย"
+        "{0} stayed where they were, because they couldn't be checked or moved." => "{0} รูปยังอยู่ที่เดิม เพราะตรวจสอบหรือย้ายไม่ได้"
+        "Exported {0} of {1}." => "ส่งออกแล้ว {0} จาก {1} รูป"
+        "Exported {0} to {1}. These copies aren't encrypted." => "ส่งออก {0} รูปไปที่ {1} แล้ว สำเนาเหล่านี้ไม่ได้เข้ารหัส"
+        "Moved to Trash." => "ย้ายไปถังขยะแล้ว"
+        "Hidden. Open Hidden and enter your password to see it." => "ซ่อนแล้ว เปิด ที่ซ่อนไว้ แล้วใส่รหัสผ่านเพื่อดู"
+        "That password isn't right." => "รหัสผ่านไม่ถูกต้อง"
+        "This file is damaged or was changed outside Photo Vault." => "ไฟล์นี้เสียหายหรือถูกแก้ไขจากภายนอก Photo Vault"
+        "Windows couldn't supply secure random numbers." => "Windows สร้างเลขสุ่มที่ปลอดภัยไม่ได้"
+        "Couldn't read or write the vault: {0}" => "อ่านหรือเขียนตู้เซฟไม่ได้: {0}"
+        "Unlock the folder first." => "ปลดล็อกโฟลเดอร์ก่อน"
+        "That item is no longer in the vault." => "รายการนี้ไม่อยู่ในตู้เซฟแล้ว"
+        "Enter a name of up to 120 characters." => "ใส่ชื่อยาวไม่เกิน 120 ตัวอักษร"
+        "A folder with that name already exists." => "มีโฟลเดอร์ชื่อนี้อยู่แล้ว"
+        "This file isn't a photo Photo Vault can read." => "ไฟล์นี้ไม่ใช่รูปที่ Photo Vault อ่านได้"
+        "Windows needs the HEIF Image and HEVC Video extensions from the Microsoft Store to read this photo." => "Windows ต้องมีส่วนขยาย HEIF Image และ HEVC Video จาก Microsoft Store จึงจะอ่านรูปนี้ได้"
+        "This photo is already in the vault." => "รูปนี้อยู่ในตู้เซฟแล้ว"
+        "That folder isn't a finished Photo Vault backup." => "โฟลเดอร์นี้ไม่ใช่ข้อมูลสำรองที่สมบูรณ์ของ Photo Vault"
+        "Choose a folder outside the vault, ideally on another drive." => "เลือกโฟลเดอร์นอกตู้เซฟ ควรอยู่คนละไดรฟ์"
+        "Photo Vault is already open." => "Photo Vault เปิดอยู่แล้ว"
+        _ => en.clone()
+    }
+}

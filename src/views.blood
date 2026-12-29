@@ -95,26 +95,30 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 // Password screen
 
+priv fn other(l: Lang) -> Lang { if l is .Th { .En } else { .Th } }
+priv fn lang_name(l: Lang) -> str { if l is .Th { "ไทย" } else { "English" } }
+
 priv fn draw_gate(s: State, mut v: ui.View<Msg>, setup: bool) {
     let t = ink()
     v.col("gate", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("card", ui.Box { w: .Fixed { pt: 340.0 }, gap: 14.0 }) { mut v =>
             glyph(mut v, "mark", ICON_LOCK, 30.0, t.accent)
             if s.job.kind is .Restore {
-                words(mut v, "title", "Restoring your backup", 22.0, ui.FACE_SEMIBOLD, t.text)
-                meter(mut v, "Copying photos", s.job.total - s.job.waiting.len(), s.job.total, 340.0)
+                words(mut v, "title", tr(s.lang, "Restoring your backup"), 22.0, ui.FACE_SEMIBOLD, t.text)
+                meter(mut v, s.lang, "Copying photos", s.job.total - s.job.waiting.len(), s.job.total, 340.0)
                 return
             }
-            words(mut v, "title", if setup { "Create your vault" } else { "Photo Vault is locked" }, 22.0, ui.FACE_SEMIBOLD, t.text)
+            words(mut v, "title", if setup { tr(s.lang, "Create your vault") } else { tr(s.lang, "Photo Vault is locked") }, 22.0, ui.FACE_SEMIBOLD, t.text)
             v.describe_heading()
             if setup {
-                words(mut v, "about", "Photos are encrypted with this password.\nIt can't be recovered if you forget it.", 13.0, ui.FACE_REGULAR, t.muted)
+                words(mut v, "about", tr(s.lang, "Photos are encrypted with this password.\nIt can't be recovered if you forget it."), 13.0, ui.FACE_REGULAR, t.muted)
             }
-            secret_field(mut v, "password", "Password", s.password) { move c => .EditPassword { change: move c } }
-            if setup { secret_field(mut v, "repeat", "Repeat password", s.repeat) { move c => .EditRepeat { change: move c } } }
+            secret_field(mut v, "password", tr(s.lang, "Password"), s.password) { move c => .EditPassword { change: move c } }
+            if setup { secret_field(mut v, "repeat", tr(s.lang, "Repeat password"), s.repeat) { move c => .EditRepeat { change: move c } } }
             problem(mut v, s.error)
-            button(mut v, "go", "", if setup { "Create vault" } else { "Unlock" }, "", .Primary, .Submit)
-            button(mut v, "restore", "", "Restore from a backup", "", .Quiet, .Restore)
+            button(mut v, "go", "", if setup { tr(s.lang, "Create vault") } else { tr(s.lang, "Unlock") }, "", .Primary, .Submit)
+            button(mut v, "restore", "", tr(s.lang, "Restore from a backup"), "", .Quiet, .Restore)
+            button(mut v, "language", "", lang_name(other(s.lang)), "", .Quiet, .Speak { lang: other(s.lang) })
         }
     }
 }
@@ -122,6 +126,11 @@ priv fn draw_gate(s: State, mut v: ui.View<Msg>, setup: bool) {
 // Sidebar
 
 priv fn nav(mut v: ui.View<Msg>, key: str, icon: str, label: str, count: str, badge: str, selected: bool, move msg: Msg) {
+    nav_with(mut v, key, icon, ui.ImageId.none(), label, count, badge, selected, move msg)
+}
+
+/// A sidebar row that shows `cover`, if there is one, in place of its icon.
+priv fn nav_with(mut v: ui.View<Msg>, key: str, icon: str, cover: ui.ImageId, label: str, count: str, badge: str, selected: bool, move msg: Msg) {
     let t = ink()
     let id = v.scope_id().child(key)
     let bg = if selected { t.border } else { ui.Color.clear() }
@@ -132,7 +141,12 @@ priv fn nav(mut v: ui.View<Msg>, key: str, icon: str, label: str, count: str, ba
     v.row(key, ui.Box { style: st, h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe_label(label)
-        glyph(mut v, "icon", icon, 15.0, if selected { t.accent } else { t.muted })
+        if cover.is_none() { glyph(mut v, "icon", icon, 15.0, if selected { t.accent } else { t.muted }) }
+        else {
+            let round = v.style(ui.Style { radius: 3.0 })
+            v.image_styled("cover", ui.Size { w: 18.0, h: 18.0 }, cover, round)
+            v.decorative()
+        }
         line(mut v, "label", label, 13.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, t.text)
         if badge != "" { glyph(mut v, "badge", badge, 12.0, t.subtle) }
         if count != "" { words(mut v, "count", count, 12.0, ui.FACE_REGULAR, t.subtle) }
@@ -149,33 +163,34 @@ priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0) })
     v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 2.0 }) { mut v =>
         let at = s.filter.place.clone()
-        nav(mut v, "all", ICON_PHOTOS, "All photos", count_of(s, .All), "", at is .All, .Go { place: .All })
-        nav(mut v, "favorites", ICON_STAR, "Favorites", count_of(s, .Favorites), "", at is .Favorites, .Go { place: .Favorites })
-        nav(mut v, "unfiled", ICON_INBOX, "Not in a folder", count_of(s, .Unfiled), "", at is .Unfiled, .Go { place: .Unfiled })
-        nav(mut v, "hidden", ICON_HIDE, "Hidden", if s.filter.reveal { count_of(s, .Hidden) } else { "" }, if s.filter.reveal { "" } else { ICON_LOCK }, at is .Hidden, .Go { place: .Hidden })
-        nav(mut v, "trash", ICON_TRASH, "Trash", count_of(s, .Trash), "", at is .Trash, .Go { place: .Trash })
+        nav(mut v, "all", ICON_PHOTOS, tr(s.lang, "All photos"), count_of(s, .All), "", at is .All, .Go { place: .All })
+        nav(mut v, "favorites", ICON_STAR, tr(s.lang, "Favorites"), count_of(s, .Favorites), "", at is .Favorites, .Go { place: .Favorites })
+        nav(mut v, "unfiled", ICON_INBOX, tr(s.lang, "Not in a folder"), count_of(s, .Unfiled), "", at is .Unfiled, .Go { place: .Unfiled })
+        nav(mut v, "hidden", ICON_HIDE, tr(s.lang, "Hidden"), if s.filter.reveal { count_of(s, .Hidden) } else { "" }, if s.filter.reveal { "" } else { ICON_LOCK }, at is .Hidden, .Go { place: .Hidden })
+        nav(mut v, "trash", ICON_TRASH, tr(s.lang, "Trash"), count_of(s, .Trash), "", at is .Trash, .Go { place: .Trash })
         let head = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 16.0, right: 0.0, bottom: 4.0 } })
         v.row("folders-head", ui.Box { style: head, align: .Center }) { mut v =>
-            line(mut v, "title", "Folders", 12.0, ui.FACE_SEMIBOLD, t.muted)
-            button(mut v, "new", ICON_ADD, "", "New folder", .Quiet, .Show { dialog: .NewFolder })
+            line(mut v, "title", tr(s.lang, "Folders"), 12.0, ui.FACE_SEMIBOLD, t.muted)
+            button(mut v, "new", ICON_ADD, "", tr(s.lang, "New folder"), .Quiet, .Show { dialog: .NewFolder })
         }
         v.scroll("folders", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             for f in s.vault.index.folders {
                 if f.hidden && !s.filter.reveal { continue }
                 let here = Place.Folder { id: f.id.clone() }
                 let badge = if s.vault.is_locked(f.id) { ICON_LOCK } else if f.hidden { ICON_HIDE } else if f.lock is .Some(_) { ICON_UNLOCK } else { "" }
-                nav(mut v, f.id, ICON_FOLDER, f.name, count_of(s, here), badge, at == here, .Go { place: here.clone() })
+                let face = if s.covers.find_index({ c => c.id == f.cover }) is .Some(i) { s.covers[i].image } else { ui.ImageId.none() }
+                nav_with(mut v, f.id, ICON_FOLDER, face, f.name, count_of(s, here), badge, at == here, .Go { place: here.clone() })
             }
             if s.vault.index.folders.is_empty() {
                 let hint = v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0) })
                 v.col("none", ui.Box { style: hint }) { mut v =>
-                    words(mut v, "text", "No folders yet", 13.0, ui.FACE_REGULAR, t.subtle)
+                    words(mut v, "text", tr(s.lang, "No folders yet"), 13.0, ui.FACE_REGULAR, t.subtle)
                 }
             }
         }
-        if s.filter.reveal { nav(mut v, "conceal", ICON_HIDE, "Cover hidden items", "", "", false, .Conceal) }
-        nav(mut v, "settings", ICON_SETTINGS, "Settings", "", "", false, .Show { dialog: .Settings })
-        nav(mut v, "lock", ICON_LOCK, "Lock vault", "", "", false, .Lock)
+        if s.filter.reveal { nav(mut v, "conceal", ICON_HIDE, tr(s.lang, "Cover hidden items"), "", "", false, .Conceal) }
+        nav(mut v, "settings", ICON_SETTINGS, tr(s.lang, "Settings"), "", "", false, .Show { dialog: .Settings })
+        nav(mut v, "lock", ICON_LOCK, tr(s.lang, "Lock vault"), "", "", false, .Lock)
     }
     v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .Lock)
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Show { dialog: .NewFolder })
@@ -186,11 +201,11 @@ priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
 
 priv fn place_name(s: State) -> str {
     match s.filter.place {
-        .All => "All photos"
-        .Favorites => "Favorites"
-        .Unfiled => "Not in a folder"
-        .Hidden => "Hidden"
-        .Trash => "Trash"
+        .All => tr(s.lang, "All photos")
+        .Favorites => tr(s.lang, "Favorites")
+        .Unfiled => tr(s.lang, "Not in a folder")
+        .Hidden => tr(s.lang, "Hidden")
+        .Trash => tr(s.lang, "Trash")
         .Folder { id } => if s.vault.index.folder_at(id) is .Some(at) { s.vault.index.folders[at].name.clone() } else { "" }
     }
 }
@@ -205,14 +220,15 @@ priv fn draw_library(s: State, mut v: ui.View<Msg>) {
             v.describe_heading()
             if s.filter.place is .Folder { id } { folder_buttons(s, mut v, id) }
             if s.filter.place is .Trash {
-                if !s.order.is_empty() && s.picked.is_empty() { button(mut v, "empty", ICON_TRASH, "Empty Trash", "", .Danger, .Show { dialog: .Erase }) }
+                if !s.order.is_empty() && s.picked.is_empty() { button(mut v, "empty", ICON_TRASH, tr(s.lang, "Empty Trash"), "", .Danger, .Show { dialog: .Erase }) }
             } else if !(s.filter.place is .Hidden | .Favorites) {
-                button(mut v, "import", ICON_IMPORT, "Import", "", .Primary, .Import)
+                button(mut v, "import-folder", ICON_ADD_FOLDER, "", tr(s.lang, "Import a folder"), .Plain, .ImportFolder)
+                button(mut v, "import", ICON_IMPORT, tr(s.lang, "Import"), "", .Primary, .Import)
             }
         }
         if s.picked.is_empty() { tools(s, mut v) } else { picked_bar(s, mut v) }
-        if s.import.total > 0 { meter(mut v, "Encrypting", s.import.total - s.import.waiting.len(), s.import.total, width - 48.0) }
-        if s.job.total > 0 { meter(mut v, if s.job.kind is .Backup { "Backing up" } else { "Checking and moving originals" }, s.job.total - s.job.waiting.len(), s.job.total, width - 48.0) }
+        if s.import.total > 0 { meter(mut v, s.lang, "Encrypting", s.import.total - s.import.waiting.len(), s.import.total, width - 48.0) }
+        if s.job.total > 0 { meter(mut v, s.lang, if s.job.kind is .Backup { "Backing up" } else { "Checking and moving originals" }, s.job.total - s.job.waiting.len(), s.job.total, width - 48.0) }
         if s.order.is_empty() { empty(s, mut v) } else { grid(s, mut v, width - 48.0) }
     }
 }
@@ -220,24 +236,24 @@ priv fn draw_library(s: State, mut v: ui.View<Msg>) {
 priv fn folder_buttons(s: State, mut v: ui.View<Msg>, id: str) {
     let .Some(at) = s.vault.index.folder_at(id) else { return }
     let f = s.vault.index.folders[at]
-    button(mut v, "rename", ICON_RENAME, "", "Rename folder", .Plain, .Show { dialog: .RenameFolder { id: id.clone() } })
-    if f.hidden { button(mut v, "unhide", ICON_SHOW, "", "Unhide folder", .Plain, .HideFolder { id: id.clone(), hidden: false }) }
-    else { button(mut v, "hide", ICON_HIDE, "", "Hide folder", .Plain, .HideFolder { id: id.clone(), hidden: true }) }
-    button(mut v, "password", ICON_KEY, "", if f.lock is .Some(_) { "Change folder password" } else { "Set folder password" }, .Plain, .Show { dialog: .SetFolderPassword { id: id.clone() } })
-    if f.lock is .Some(_) { button(mut v, "lock", ICON_LOCK, "", "Lock folder", .Plain, .LockFolder { id: id.clone() }) }
-    button(mut v, "delete", ICON_TRASH, "", "Delete folder", .Plain, .Show { dialog: .DeleteFolder { id: id.clone() } })
+    button(mut v, "rename", ICON_RENAME, "", tr(s.lang, "Rename folder"), .Plain, .Show { dialog: .RenameFolder { id: id.clone() } })
+    if f.hidden { button(mut v, "unhide", ICON_SHOW, "", tr(s.lang, "Unhide folder"), .Plain, .HideFolder { id: id.clone(), hidden: false }) }
+    else { button(mut v, "hide", ICON_HIDE, "", tr(s.lang, "Hide folder"), .Plain, .HideFolder { id: id.clone(), hidden: true }) }
+    button(mut v, "password", ICON_KEY, "", if f.lock is .Some(_) { tr(s.lang, "Change folder password") } else { tr(s.lang, "Set folder password") }, .Plain, .Show { dialog: .SetFolderPassword { id: id.clone() } })
+    if f.lock is .Some(_) { button(mut v, "lock", ICON_LOCK, "", tr(s.lang, "Lock folder"), .Plain, .LockFolder { id: id.clone() }) }
+    button(mut v, "delete", ICON_TRASH, "", tr(s.lang, "Delete folder"), .Plain, .Show { dialog: .DeleteFolder { id: id.clone() } })
 }
 
 priv fn tools(s: State, mut v: ui.View<Msg>) {
     let now = s.filter.sort
     v.row("tools", ui.Box { gap: 4.0, align: .Center }) { mut v =>
         let st = field_style(mut v, "search", s.filter.query == "")
-        v.field("search", "Search by name", s.filter.query, ui.FieldSpec { w: .Fixed { pt: 240.0 }, style: st }) { move text => .EditQuery { text: move text } }
+        v.field("search", tr(s.lang, "Search by name"), s.filter.query, ui.FieldSpec { w: .Fixed { pt: 240.0 }, style: st }) { move text => .EditQuery { text: move text } }
         v.space()
-        button(mut v, "newest", "", "Newest", "", if now is .Newest { .On } else { .Quiet }, .SortBy { sort: .Newest })
-        button(mut v, "oldest", "", "Oldest", "", if now is .Oldest { .On } else { .Quiet }, .SortBy { sort: .Oldest })
-        button(mut v, "name", "", "Name", "", if now is .Name { .On } else { .Quiet }, .SortBy { sort: .Name })
-        button(mut v, "largest", "", "Largest", "", if now is .Largest { .On } else { .Quiet }, .SortBy { sort: .Largest })
+        button(mut v, "newest", "", tr(s.lang, "Newest"), "", if now is .Newest { .On } else { .Quiet }, .SortBy { sort: .Newest })
+        button(mut v, "oldest", "", tr(s.lang, "Oldest"), "", if now is .Oldest { .On } else { .Quiet }, .SortBy { sort: .Oldest })
+        button(mut v, "name", "", tr(s.lang, "Name"), "", if now is .Name { .On } else { .Quiet }, .SortBy { sort: .Name })
+        button(mut v, "largest", "", tr(s.lang, "Largest"), "", if now is .Largest { .On } else { .Quiet }, .SortBy { sort: .Largest })
     }
 }
 
@@ -247,32 +263,36 @@ priv fn photo_buttons(s: State, mut v: ui.View<Msg>) {
     let all = [p.id.clone() for p in s.vault.index.photos if ids.contains(p.id) && p.favorite].len() == ids.len()
     let hidden = [p.id.clone() for p in s.vault.index.photos if ids.contains(p.id) && p.hidden].len() == ids.len()
     if s.filter.place is .Trash {
-        button(mut v, "restore", ICON_RESTORE, "Restore", "", .Plain, .Apply { mark: .Restore })
-        button(mut v, "erase", ICON_TRASH, "Delete forever", "", .Danger, .Show { dialog: .Erase })
+        button(mut v, "restore", ICON_RESTORE, tr(s.lang, "Restore"), "", .Plain, .Apply { mark: .Restore })
+        button(mut v, "erase", ICON_TRASH, tr(s.lang, "Delete forever"), "", .Danger, .Show { dialog: .Erase })
         return
     }
-    if all { button(mut v, "unfavorite", ICON_STAR_FILL, "", "Remove from Favorites", .On, .Apply { mark: .Unfavorite }) }
-    else { button(mut v, "favorite", ICON_STAR, "", "Add to Favorites", .Plain, .Apply { mark: .Favorite }) }
-    if hidden { button(mut v, "unhide", ICON_SHOW, "Unhide", "", .Plain, .Apply { mark: .Unhide }) }
-    else { button(mut v, "hide", ICON_HIDE, "Hide", "", .Plain, .Apply { mark: .Hide }) }
-    button(mut v, "move", ICON_MOVE, "Move", "", .Plain, .Show { dialog: .MoveTo })
-    button(mut v, "export", ICON_EXPORT, "Export", "", .Plain, .Export)
-    button(mut v, "trash", ICON_TRASH, "", "Move to Trash", .Plain, .Apply { mark: .Trash })
+    if all { button(mut v, "unfavorite", ICON_STAR_FILL, "", tr(s.lang, "Remove from Favorites"), .On, .Apply { mark: .Unfavorite }) }
+    else { button(mut v, "favorite", ICON_STAR, "", tr(s.lang, "Add to Favorites"), .Plain, .Apply { mark: .Favorite }) }
+    if hidden { button(mut v, "unhide", ICON_SHOW, tr(s.lang, "Unhide"), "", .Plain, .Apply { mark: .Unhide }) }
+    else { button(mut v, "hide", ICON_HIDE, tr(s.lang, "Hide"), "", .Plain, .Apply { mark: .Hide }) }
+    button(mut v, "move", ICON_MOVE, tr(s.lang, "Move"), "", .Plain, .Show { dialog: .MoveTo })
+    button(mut v, "export", ICON_EXPORT, tr(s.lang, "Export"), "", .Plain, .Export)
+    if ids.len() == 1 && s.vault.index.photo_at(ids[0]) is .Some(at) && s.vault.index.folder_at(s.vault.index.photos[at].folder) is .Some(f) {
+        let on = s.vault.index.folders[f].cover == ids[0]
+        button(mut v, "cover", ICON_COVER, "", if on { tr(s.lang, "Remove as folder cover") } else { tr(s.lang, "Use as folder cover") }, if on { .On } else { .Plain }, .Cover)
+    }
+    button(mut v, "trash", ICON_TRASH, "", tr(s.lang, "Move to Trash"), .Plain, .Apply { mark: .Trash })
 }
 
 priv fn picked_bar(s: State, mut v: ui.View<Msg>) {
     v.row("picked", ui.Box { gap: 8.0, align: .Center, min_h: 34.0 }) { mut v =>
-        button(mut v, "clear", ICON_CLOSE, "", "Clear selection", .Quiet, .PickNone)
-        line(mut v, "count", "${s.picked.len()} selected", 13.0, ui.FACE_MEDIUM, ink().text)
-        if s.picked.len() < s.order.len() { button(mut v, "all", ICON_CHECK, "Select all ${s.order.len()}", "", .Quiet, .PickAll) }
+        button(mut v, "clear", ICON_CLOSE, "", tr(s.lang, "Clear selection"), .Quiet, .PickNone)
+        line(mut v, "count", fill(s.lang, "{0} selected", ["${s.picked.len()}"]), 13.0, ui.FACE_MEDIUM, ink().text)
+        if s.picked.len() < s.order.len() { button(mut v, "all", ICON_CHECK, fill(s.lang, "Select all {0}", ["${s.order.len()}"]), "", .Quiet, .PickAll) }
         photo_buttons(s, mut v)
     }
 }
 
-priv fn meter(mut v: ui.View<Msg>, what: str, done: u64, total: u64, width: f32) {
+priv fn meter(mut v: ui.View<Msg>, lang: Lang, what: str, done: u64, total: u64, width: f32) {
     let t = ink()
     v.col("progress", ui.Box { gap: 6.0 }) { mut v =>
-        words(mut v, "text", "$what: $done of $total", 13.0, ui.FACE_REGULAR, t.muted)
+        words(mut v, "text", fill(lang, "{0}: {1} of {2}", [tr(lang, what), "$done", "$total"]), 13.0, ui.FACE_REGULAR, t.muted)
         let track = v.style(ui.Style { bg: .Some(t.border), radius: 2.0 })
         v.row("track", ui.Box { style: track, h: .Fixed { pt: 4.0 } }) { mut v =>
             let bar = v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 })
@@ -283,13 +303,13 @@ priv fn meter(mut v: ui.View<Msg>, what: str, done: u64, total: u64, width: f32)
 
 priv fn empty(s: State, mut v: ui.View<Msg>) {
     let t = ink()
-    let (title, about) = if s.filter.query.trim() != "" { ("No matches", "No photo here has a name like that.") }
+    let (title, about) = if s.filter.query.trim() != "" { (tr(s.lang, "No matches"), tr(s.lang, "No photo here has a name like that.")) }
         else {
             match s.filter.place {
-                .Favorites => ("No favorites yet", "Open a photo and choose the star to keep it here.")
-                .Hidden => ("Nothing hidden", "Select photos and choose Hide to keep them out of every other view.")
-                .Trash => ("Trash is empty", "Photos you delete wait here until you empty it.")
-                _ => ("No photos here", "Import photos to encrypt a copy. The originals stay where they are.")
+                .Favorites => (tr(s.lang, "No favorites yet"), tr(s.lang, "Open a photo and choose the star to keep it here."))
+                .Hidden => (tr(s.lang, "Nothing hidden"), tr(s.lang, "Select photos and choose Hide to keep them out of every other view."))
+                .Trash => (tr(s.lang, "Trash is empty"), tr(s.lang, "Photos you delete wait here until you empty it."))
+                _ => (tr(s.lang, "No photos here"), tr(s.lang, "Import photos, or drop them on this window, to encrypt a copy."))
             }
         }
     v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
@@ -300,7 +320,7 @@ priv fn empty(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn grid(s: State, mut v: ui.View<Msg>, width: f32) {
-    let ids = s.page_ids()
+    let ids = s.page_photos()
     let cols = std.num.max(((width + GAP) / (TILE_MIN + GAP)).to_u64(), 1)
     let side = (width - GAP * (cols - 1).to_f32()) / cols.to_f32()
     let rows = (ids.len() + cols - 1) / cols
@@ -318,9 +338,9 @@ priv fn grid(s: State, mut v: ui.View<Msg>, width: f32) {
 priv fn pages(s: State, mut v: ui.View<Msg>) {
     let n = (s.order.len() + PAGE - 1) / PAGE
     v.row("pages", ui.Box { gap: 10.0, align: .Center, justify: .Center }) { mut v =>
-        if s.page > 0 { button(mut v, "back", ICON_LEFT, "", "Previous page", .Plain, .Page { back: true }) }
-        words(mut v, "at", "Page ${s.page + 1} of $n", 13.0, ui.FACE_REGULAR, ink().muted)
-        if s.page + 1 < n { button(mut v, "next", ICON_RIGHT, "", "Next page", .Plain, .Page { back: false }) }
+        if s.page > 0 { button(mut v, "back", ICON_LEFT, "", tr(s.lang, "Previous page"), .Plain, .Page { back: true }) }
+        words(mut v, "at", fill(s.lang, "Page {0} of {1}", ["${s.page + 1}", "$n"]), 13.0, ui.FACE_REGULAR, ink().muted)
+        if s.page + 1 < n { button(mut v, "next", ICON_RIGHT, "", tr(s.lang, "Next page"), .Plain, .Page { back: false }) }
     }
 }
 
@@ -335,7 +355,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, at: u64, side: f32) {
         v.describe_label(p.name)
         if s.thumbs.find_index({ x => x.id == p.id }) is .Some(i) {
             if s.thumbs[i].image.is_none() {
-                v.col("broken", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => words(mut v, "text", "Can't read", 12.0, ui.FACE_REGULAR, danger()) }
+                v.col("broken", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => words(mut v, "text", tr(s.lang, "Can't read"), 12.0, ui.FACE_REGULAR, danger()) }
             } else {
                 let round = v.style(ui.Style { radius: 8.0 })
                 v.image_styled("image", ui.Size { w: side, h: side }, s.thumbs[i].image, round)
@@ -356,7 +376,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, at: u64, side: f32) {
                 })
                 v.col("pick", ui.Box { style: ring, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(.Pick { id: p.id.clone() })
-                    v.describe_label("Select ${p.name}")
+                    v.describe_label(fill(s.lang, "Select {0}", [p.name.clone()]))
                     if picked { glyph(mut v, "check", ICON_CHECK, 12.0, white()) }
                 }
                 v.space()
@@ -381,28 +401,51 @@ priv fn draw_viewer(s: State, mut v: ui.View<Msg>) {
         v.key(.Left, ui.Mods {}, .Step { back: true })
         v.key(.Right, ui.Mods {}, .Step { back: false })
         v.key(.Space, ui.Mods {}, .Slideshow)
+        v.key(.Char { ch: 'r' }, ui.Mods {}, .Rotate)
+        v.key(.Char { ch: '0' }, ui.Mods {}, .ZoomReset)
+        v.key(.Char { ch: '-' }, ui.Mods {}, .Zoom { by: 0.667, x: 0.5, y: 0.5 })
+        for sign in [43u32, 61] { v.key(.Char { ch: sign }, ui.Mods {}, .Zoom { by: 1.5, x: 0.5, y: 0.5 }) }
         v.row("bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            button(mut v, "close", ICON_CLOSE, "", "Close photo", .Quiet, .Escape)
+            button(mut v, "close", ICON_CLOSE, "", tr(s.lang, "Close photo"), .Quiet, .Escape)
             v.col("about", ui.Box { gap: 1.0 }) { mut v =>
                 line(mut v, "name", p.name, 14.0, ui.FACE_SEMIBOLD, t.text)
-                line(mut v, "size", "${p.w} × ${p.h}, ${size_label(p.bytes)}, added ${day(p.added)}", 12.0, ui.FACE_REGULAR, t.muted)
+                line(mut v, "size", fill(s.lang, "{0} × {1}, {2}, added {3}", [if p.turn % 2 == 1 { "${p.h}" } else { "${p.w}" }, if p.turn % 2 == 1 { "${p.w}" } else { "${p.h}" }, size_label(p.bytes), day(p.added)]), 12.0, ui.FACE_REGULAR, t.muted)
             }
-            button(mut v, "rename", ICON_RENAME, "", "Rename photo", .Plain, .Show { dialog: .RenamePhoto { id: p.id.clone() } })
-            button(mut v, "slideshow", if s.slideshow { ICON_PAUSE } else { ICON_PLAY }, "", if s.slideshow { "Pause slideshow" } else { "Play slideshow" }, if s.slideshow { .On } else { .Plain }, .Slideshow)
+            button(mut v, "rename", ICON_RENAME, "", tr(s.lang, "Rename photo"), .Plain, .Show { dialog: .RenamePhoto { id: p.id.clone() } })
+            button(mut v, "zoom-out", ICON_ZOOM_OUT, "", tr(s.lang, "Zoom out"), .Plain, .Zoom { by: 0.667, x: 0.5, y: 0.5 })
+            button(mut v, "zoom-in", ICON_ZOOM_IN, "", tr(s.lang, "Zoom in"), .Plain, .Zoom { by: 1.5, x: 0.5, y: 0.5 })
+            button(mut v, "rotate", ICON_ROTATE, "", tr(s.lang, "Rotate"), .Plain, .Rotate)
+            button(mut v, "slideshow", if s.slideshow { ICON_PAUSE } else { ICON_PLAY }, "", if s.slideshow { tr(s.lang, "Pause slideshow") } else { tr(s.lang, "Play slideshow") }, if s.slideshow { .On } else { .Plain }, .Slideshow)
             photo_buttons(s, mut v)
         }
         v.row("stage", ui.Box { h: .Fill, gap: 12.0, align: .Center }) { mut v =>
-            button(mut v, "back", ICON_LEFT, "", "Previous photo", .Plain, .Step { back: true })
-            v.col("frame", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                if s.full.id != p.id { words(mut v, "wait", "Decrypting", 13.0, ui.FACE_REGULAR, t.muted) }
-                else if s.full.image.is_none() { words(mut v, "wait", "This photo can't be read. Its file is damaged or missing.", 13.0, ui.FACE_REGULAR, danger()) }
+            button(mut v, "back", ICON_LEFT, "", tr(s.lang, "Previous photo"), .Plain, .Step { back: true })
+            let k = if s.full.w > 0.0 { std.num.min(std.num.min(room_w / s.full.w, room_h / s.full.h), 1.0) } else { 1.0 }
+            let w = std.num.max(s.full.w * k, 1.0)
+            let h = std.num.max(s.full.h * k, 1.0)
+            let clip = v.style(ui.Style { clip_children: true })
+            v.col("frame", ui.Box { style: clip, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if s.full.id != p.id { words(mut v, "wait", tr(s.lang, "Decrypting"), 13.0, ui.FACE_REGULAR, t.muted) }
+                else if s.full.image.is_none() { words(mut v, "wait", tr(s.lang, "This photo can't be read. Its file is damaged or missing."), 13.0, ui.FACE_REGULAR, danger()) }
                 else {
-                    let k = std.num.min(std.num.min(room_w / s.full.w, room_h / s.full.h), 1.0)
-                    v.image("photo", ui.Size { w: s.full.w * k, h: s.full.h * k }, s.full.image)
+                    let lens = v.style(ui.Style { scale: s.lens.zoom, anchor_x: s.lens.x, anchor_y: s.lens.y })
+                    v.image_styled("photo", ui.Size { w, h }, s.full.image, lens)
                     v.describe_image(p.name)
                 }
             }
-            button(mut v, "next", ICON_RIGHT, "", "Next photo", .Plain, .Step { back: false })
+            v.on_input { move ev =>
+                // The pointer as a fraction of the fitted photo, which sits in the middle of the frame.
+                let x = (ev.x - ev.rect.x - ev.rect.w / 2.0) / w + 0.5
+                let y = (ev.y - ev.rect.y - ev.rect.h / 2.0) / h + 0.5
+                match ev.kind {
+                    .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(.Zoom { by: if dy < 0.0 { 1.25 } else { 0.8 }, x, y }) }
+                    .Down { button, clicks } => if !(button is .Left) { .Pass } else if clicks == 2 { .Send(if s.lens.zoom > 1.0 { Msg.ZoomReset } else { Msg.Zoom { by: 2.5, x, y } }) } else { .Send(.Grab { x: ev.x, y: ev.y }) }
+                    .Move => if s.lens.held { .Send(.Drag { x: ev.x, y: ev.y, w, h }) } else { .Pass }
+                    .Up { .. } | .Cancel => if s.lens.held { .Send(.Release) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+            button(mut v, "next", ICON_RIGHT, "", tr(s.lang, "Next photo"), .Plain, .Step { back: false })
         }
     }
 }
@@ -413,24 +456,24 @@ priv fn day(ns: i64) -> str { std.time.format_date(std.time.utc(std.time.Timesta
 
 priv fn dialog_title(s: State) -> str {
     match s.dialog {
-        .NewFolder => "New folder"
-        .RenameFolder { .. } => "Rename folder"
-        .DeleteFolder { .. } => "Delete this folder?"
-        .SetFolderPassword { id } => if has_password(s, id) { "Change folder password" } else { "Set a folder password" }
-        .UnlockFolder { .. } => "Unlock folder"
-        .RenamePhoto { .. } => "Rename photo"
-        .MoveTo => "Move to"
-        .Erase => "Delete forever?"
-        .ChangePassword => "Change vault password"
-        .Reveal => "Show hidden items"
-        .Settings => "Settings"
-        .Originals => "Remove the originals?"
-        .Restore { .. } => "Replace this vault?"
+        .NewFolder => tr(s.lang, "New folder")
+        .RenameFolder { .. } => tr(s.lang, "Rename folder")
+        .DeleteFolder { .. } => tr(s.lang, "Delete this folder?")
+        .SetFolderPassword { id } => if has_password(s, id) { tr(s.lang, "Change folder password") } else { tr(s.lang, "Set a folder password") }
+        .UnlockFolder { .. } => tr(s.lang, "Unlock folder")
+        .RenamePhoto { .. } => tr(s.lang, "Rename photo")
+        .MoveTo => tr(s.lang, "Move to")
+        .Erase => tr(s.lang, "Delete forever?")
+        .ChangePassword => tr(s.lang, "Change vault password")
+        .Reveal => tr(s.lang, "Show hidden items")
+        .Settings => tr(s.lang, "Settings")
+        .Originals => tr(s.lang, "Remove the originals?")
+        .Restore { .. } => tr(s.lang, "Replace this vault?")
         .None => ""
     }
 }
 
-priv fn actions(mut v: ui.View<Msg>, label: str, tone: Tone) { choices(mut v, "Cancel", label, tone) }
+priv fn actions(s: State, mut v: ui.View<Msg>, label: str, tone: Tone) { choices(mut v, tr(s.lang, "Cancel"), label, tone) }
 
 priv fn choices(mut v: ui.View<Msg>, cancel: str, label: str, tone: Tone) {
     v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
@@ -441,7 +484,7 @@ priv fn choices(mut v: ui.View<Msg>, cancel: str, label: str, tone: Tone) {
 
 priv fn name_field(s: State, mut v: ui.View<Msg>) {
     let st = field_style(mut v, "name", s.name == "")
-    v.field("name", "Name", s.name, ui.FieldSpec { style: st }) { move text => .EditName { text: move text } }
+    v.field("name", tr(s.lang, "Name"), s.name, ui.FieldSpec { style: st }) { move text => .EditName { text: move text } }
     v.on_key(.Enter, ui.Mods {}, .Submit)
 }
 
@@ -452,56 +495,56 @@ priv fn note(mut v: ui.View<Msg>, key: str, text: str) {
 priv fn draw_dialog(s: State, mut v: ui.View<Msg>) {
     ui.kit.dialog(mut v, "dialog", !(s.dialog is .None), dialog_title(s), .Dark, .Escape) { mut v =>
         match s.dialog {
-            .NewFolder => { name_field(s, mut v); problem(mut v, s.error); actions(mut v, "Create folder", .Primary) }
-            .RenameFolder { .. } | .RenamePhoto { .. } => { name_field(s, mut v); problem(mut v, s.error); actions(mut v, "Rename", .Primary) }
+            .NewFolder => { name_field(s, mut v); problem(mut v, s.error); actions(s, mut v, tr(s.lang, "Create folder"), .Primary) }
+            .RenameFolder { .. } | .RenamePhoto { .. } => { name_field(s, mut v); problem(mut v, s.error); actions(s, mut v, tr(s.lang, "Rename"), .Primary) }
             .DeleteFolder { .. } => {
-                note(mut v, "about", "Its photos move to Trash, where you can restore them.")
+                note(mut v, "about", tr(s.lang, "Its photos move to Trash, where you can restore them."))
                 problem(mut v, s.error)
-                actions(mut v, "Delete folder", .Danger)
+                actions(s, mut v, tr(s.lang, "Delete folder"), .Danger)
             }
             .SetFolderPassword { id } => {
-                note(mut v, "about", if has_password(s, id) { "Leave both fields empty to remove the password." } else { "Photos in this folder will need this password as well.\nIt can't be recovered if you forget it." })
-                secret_field(mut v, "password", "New folder password", s.password) { move c => .EditPassword { change: move c } }
-                secret_field(mut v, "repeat", "Repeat password", s.repeat) { move c => .EditRepeat { change: move c } }
+                note(mut v, "about", if has_password(s, id) { tr(s.lang, "Leave both fields empty to remove the password.") } else { tr(s.lang, "Photos in this folder will need this password as well.\nIt can't be recovered if you forget it.") })
+                secret_field(mut v, "password", tr(s.lang, "New folder password"), s.password) { move c => .EditPassword { change: move c } }
+                secret_field(mut v, "repeat", tr(s.lang, "Repeat password"), s.repeat) { move c => .EditRepeat { change: move c } }
                 problem(mut v, s.error)
-                actions(mut v, if has_password(s, id) && s.password.text == "" && s.repeat.text == "" { "Remove password" } else { "Set password" }, .Primary)
+                actions(s, mut v, if has_password(s, id) && s.password.text == "" && s.repeat.text == "" { tr(s.lang, "Remove password") } else { tr(s.lang, "Set password") }, .Primary)
             }
             .UnlockFolder { .. } => {
-                secret_field(mut v, "password", "Folder password", s.password) { move c => .EditPassword { change: move c } }
+                secret_field(mut v, "password", tr(s.lang, "Folder password"), s.password) { move c => .EditPassword { change: move c } }
                 problem(mut v, s.error)
-                actions(mut v, "Unlock", .Primary)
+                actions(s, mut v, tr(s.lang, "Unlock"), .Primary)
             }
             .Reveal => {
-                note(mut v, "about", "Enter your vault password.")
-                secret_field(mut v, "password", "Vault password", s.password) { move c => .EditPassword { change: move c } }
+                note(mut v, "about", tr(s.lang, "Enter your vault password."))
+                secret_field(mut v, "password", tr(s.lang, "Vault password"), s.password) { move c => .EditPassword { change: move c } }
                 problem(mut v, s.error)
-                actions(mut v, "Show", .Primary)
+                actions(s, mut v, tr(s.lang, "Show"), .Primary)
             }
             .ChangePassword => {
-                secret_field(mut v, "current", "Current password", s.current) { move c => .EditCurrent { change: move c } }
-                secret_field(mut v, "password", "New password", s.password) { move c => .EditPassword { change: move c } }
-                secret_field(mut v, "repeat", "Repeat new password", s.repeat) { move c => .EditRepeat { change: move c } }
+                secret_field(mut v, "current", tr(s.lang, "Current password"), s.current) { move c => .EditCurrent { change: move c } }
+                secret_field(mut v, "password", tr(s.lang, "New password"), s.password) { move c => .EditPassword { change: move c } }
+                secret_field(mut v, "repeat", tr(s.lang, "Repeat new password"), s.repeat) { move c => .EditRepeat { change: move c } }
                 problem(mut v, s.error)
-                actions(mut v, "Change password", .Primary)
+                actions(s, mut v, tr(s.lang, "Change password"), .Primary)
             }
             .Erase => {
                 let n = if s.targets().is_empty() { s.order.len() } else { s.targets().len() }
-                note(mut v, "about", if n == 1 { "This photo will be erased from the vault. You can't undo this." } else { "$n photos will be erased from the vault. You can't undo this." })
+                note(mut v, "about", if n == 1 { tr(s.lang, "This photo will be erased from the vault. You can't undo this.") } else { fill(s.lang, "{0} photos will be erased from the vault. You can't undo this.", ["$n"]) })
                 problem(mut v, s.error)
-                actions(mut v, "Delete forever", .Danger)
+                actions(s, mut v, tr(s.lang, "Delete forever"), .Danger)
             }
             .MoveTo => move_list(s, mut v)
             .Settings => settings(s, mut v)
             .Originals => {
                 let n = s.originals.len()
-                note(mut v, "about", if n == 1 { "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first." } else { "The $n photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first." })
-                note(mut v, "bin", "Anyone can still open them until you empty the Recycle Bin.")
-                choices(mut v, "Keep originals", "Move to Recycle Bin", .Primary)
+                note(mut v, "about", if n == 1 { tr(s.lang, "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first.") } else { fill(s.lang, "The {0} photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first.", ["$n"]) })
+                note(mut v, "bin", tr(s.lang, "Anyone can still open them until you empty the Recycle Bin."))
+                choices(mut v, tr(s.lang, "Keep originals"), tr(s.lang, "Move to Recycle Bin"), .Primary)
             }
             .Restore { from } => {
-                note(mut v, "about", "The backup in $from takes the place of the vault on this PC.")
-                note(mut v, "keep", "The current vault isn't deleted. It moves to a folder named \"replaced\" inside ${s.vault.dir}.")
-                actions(mut v, "Restore backup", .Primary)
+                note(mut v, "about", fill(s.lang, "The backup in {0} takes the place of the vault on this PC.", [from.clone()]))
+                note(mut v, "keep", fill(s.lang, "The current vault isn't deleted. It moves to a folder named \"replaced\" inside {0}.", [s.vault.dir.clone()]))
+                actions(s, mut v, tr(s.lang, "Restore backup"), .Primary)
             }
             .None => {}
         }
@@ -510,33 +553,37 @@ priv fn draw_dialog(s: State, mut v: ui.View<Msg>) {
 
 priv fn move_list(s: State, mut v: ui.View<Msg>) {
     v.scroll("list", ui.Box { h: .Fixed { pt: 260.0 }, gap: 2.0 }) { mut v =>
-        nav(mut v, "none", ICON_INBOX, "Not in a folder", "", "", false, .MoveInto { folder: "" })
+        nav(mut v, "none", ICON_INBOX, tr(s.lang, "Not in a folder"), "", "", false, .MoveInto { folder: "" })
         for f in s.vault.index.folders {
             if f.hidden && !s.filter.reveal { continue }
             nav(mut v, f.id, ICON_FOLDER, f.name, "", if s.vault.is_locked(f.id) { ICON_LOCK } else { "" }, false, .MoveInto { folder: f.id.clone() })
         }
     }
     problem(mut v, s.error)
-    v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "cancel", "", "Cancel", "", .Quiet, .Escape) }
+    v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "cancel", "", tr(s.lang, "Cancel"), "", .Quiet, .Escape) }
 }
 
 priv fn settings(s: State, mut v: ui.View<Msg>) {
     let ix = s.vault.index
-    words(mut v, "auto-title", "Lock after no clicks or typing for", 13.0, ui.FACE_MEDIUM, ink().text)
+    words(mut v, "auto-title", tr(s.lang, "Lock after no clicks or typing for"), 13.0, ui.FACE_MEDIUM, ink().text)
     v.row("auto", ui.Box { gap: 4.0 }) { mut v =>
         for m in [1u64, 5, 15, 0] {
-            let label = if m == 0 { "Never" } else { "$m min" }
-            button(mut v, label, "", label, "", if ix.auto_lock == m { .On } else { .Quiet }, .AutoLock { minutes: m })
+            let label = if m == 0 { tr(s.lang, "Never") } else { fill(s.lang, "{0} min", ["$m"]) }
+            button(mut v, "m$m", "", label, "", if ix.auto_lock == m { .On } else { .Quiet }, .AutoLock { minutes: m })
         }
     }
-    ui.kit.switch(mut v, "private", "Keep out of screenshots and screen sharing", ix.private_screen, .PrivateScreen, .Dark)
-    v.row("vault", ui.Box { gap: 8.0 }) { mut v =>
-        button(mut v, "password", ICON_KEY, "Change password", "", .Plain, .Show { dialog: .ChangePassword })
-        button(mut v, "backup", ICON_EXPORT, "Back up vault", "", .Plain, .Backup)
+    v.row("language", ui.Box { gap: 4.0 }) { mut v =>
+        button(mut v, "en", "", lang_name(.En), "", if s.lang is .En { .On } else { .Quiet }, .Speak { lang: .En })
+        button(mut v, "th", "", lang_name(.Th), "", if s.lang is .Th { .On } else { .Quiet }, .Speak { lang: .Th })
     }
-    note(mut v, "where", "Vault folder: ${s.vault.dir}")
+    ui.kit.switch(mut v, "private", tr(s.lang, "Keep out of screenshots and screen sharing"), ix.private_screen, .PrivateScreen, .Dark)
+    v.row("vault", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "password", ICON_KEY, tr(s.lang, "Change password"), "", .Plain, .Show { dialog: .ChangePassword })
+        button(mut v, "backup", ICON_EXPORT, tr(s.lang, "Back up vault"), "", .Plain, .Backup)
+    }
+    note(mut v, "where", fill(s.lang, "Vault folder: {0}", [s.vault.dir.clone()]))
     problem(mut v, s.error)
-    v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "done", "", "Done", "", .Primary, .Escape) }
+    v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "done", "", tr(s.lang, "Done"), "", .Primary, .Escape) }
 }
 
 priv fn draw_note(s: State, mut v: ui.View<Msg>) {

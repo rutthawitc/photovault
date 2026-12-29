@@ -21,9 +21,15 @@ LLVM must be on `PATH`, for example `C:\Program Files\LLVM\bin`.
 - **Restore from a backup** is on the password screen. A vault already on the PC is moved into a `replaced` folder, not deleted.
 - A backup keeps the password it was made with, even if you change the vault's password later.
 - iPhone HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store. The original file is what gets stored and exported.
+- Drop photos or folders on the window to import them. Folders are searched for photos, including their subfolders.
+- Rotating changes how a photo is shown. The stored file, and so an export, stays as it was.
+- **Use as folder cover** appears for a photo that's in a folder. A cover is never shown for a folder locked with a password, or for a hidden photo until you unlock Hidden.
+- The app is in English and Thai. Switch on the password screen or in Settings. Windows' own language is the default.
 - Exported photos are not encrypted.
 - Photos use AES-256-GCM, with keys protected by Argon2id. Blood is early software and its cryptography has not been audited, so keep a backup of anything important.
 
 ## Shortcuts
 
-Ctrl+I import, Ctrl+N new folder, Ctrl+L lock, arrow keys to move between photos, Esc to go back.
+Ctrl+I import, Ctrl+N new folder, Ctrl+L lock, Esc to go back.
+
+In an open photo: arrow keys to move between photos, mouse wheel or + and - to zoom, drag to move around, double-click or 0 to reset, R to rotate, Space for a slideshow.

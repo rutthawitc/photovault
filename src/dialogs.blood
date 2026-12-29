@@ -5,6 +5,10 @@ extern service DialogSys {
     fn pick_photos(mut out: [u8]) -> i64 = "photo_vault_pick_photos"
     fn pick_folder(title: [u8], mut out: [u8]) -> i64 = "photo_vault_pick_folder"
     fn recycle(path: [u8]) -> i64 = "photo_vault_recycle"
+    fn accept_drops() = "photo_vault_accept_drops"
+    fn drops_waiting() -> i64 = "photo_vault_drops_waiting"
+    fn take_drops(mut out: [u8]) -> i64 = "photo_vault_take_drops"
+    fn is_thai() -> i64 = "photo_vault_is_thai"
     fn alert(text: [u8]) = "photo_vault_alert"
 }
 
@@ -37,4 +41,13 @@ pub layer Picker.Native: Picker needs { DialogSys } {
         let n = DialogSys.pick_folder(std.bytes.of_str(title), mut out)
         paths_from(out, n).get_cloned(0)
     }
+}
+
+/// Files and folders dropped on the window since the last call.
+pub fn take_drops() -> Vec<str> needs { DialogSys } {
+    DialogSys.accept_drops()
+    if DialogSys.drops_waiting() == 0 { return [] }
+    let out = Vec.filled<u8>(PATHS_CAP, 0)
+    let n = DialogSys.take_drops(mut out)
+    paths_from(out, n)
 }

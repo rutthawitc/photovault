@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <commctrl.h>
 #include <shobjidl.h>
 #include <stdint.h>
 #include <string.h>
@@ -114,3 +115,76 @@ void photo_vault_alert(const uint8_t *text, size_t len) {
     wide[n] = 0;
     MessageBoxW(NULL, n ? wide : L"Photo Vault couldn't start.", L"Photo Vault", MB_OK | MB_ICONERROR);
 }
+
+// Files dropped on the window wait here until the app asks for them.
+static WCHAR **dropped;
+static UINT dropped_n;
+static HWND drop_target;
+
+static void forget_drops(void) {
+    for (UINT i = 0; i < dropped_n; i++) HeapFree(GetProcessHeap(), 0, dropped[i]);
+    if (dropped) HeapFree(GetProcessHeap(), 0, dropped);
+    dropped = NULL;
+    dropped_n = 0;
+}
+
+static LRESULT CALLBACK on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    (void)data;
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, on_message, id);
+        drop_target = NULL;
+    }
+    if (msg != WM_DROPFILES) return DefSubclassProc(hwnd, msg, wp, lp);
+    HDROP drop = (HDROP)wp;
+    UINT n = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+    forget_drops();
+    dropped = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)n + 1) * sizeof *dropped);
+    for (UINT i = 0; dropped && i < n; i++) {
+        UINT len = DragQueryFileW(drop, i, NULL, 0);
+        WCHAR *path = HeapAlloc(GetProcessHeap(), 0, ((SIZE_T)len + 1) * sizeof *path);
+        if (!path) break;
+        DragQueryFileW(drop, i, path, len + 1);
+        dropped[dropped_n++] = path;
+    }
+    DragFinish(drop);
+    SetForegroundWindow(hwnd);
+    // The app loop sleeps until something is posted. This is the message its own library wakes it with.
+    PostMessageW(hwnd, WM_APP + 1, 0, 0);
+    return 0;
+}
+
+static BOOL CALLBACK is_ours(HWND hwnd, LPARAM found) {
+    if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER)) return TRUE;
+    *(HWND *)found = hwnd;
+    return FALSE;
+}
+
+// Lets the app's window take dropped files. Safe to call often. Call it on the window's thread.
+void photo_vault_accept_drops(void) {
+    if (drop_target) return;
+    HWND hwnd = NULL;
+    EnumThreadWindows(GetCurrentThreadId(), is_ours, (LPARAM)&hwnd);
+    if (hwnd && SetWindowSubclass(hwnd, on_message, 1, 0)) {
+        drop_target = hwnd;
+        DragAcceptFiles(hwnd, TRUE);
+    }
+}
+
+// The paths dropped since the last call, one per line. Paths that don't fit are left out.
+int64_t photo_vault_take_drops(uint8_t *out, size_t cap) {
+    size_t at = 0;
+    for (UINT i = 0; i < dropped_n; i++) {
+        int need = WideCharToMultiByte(CP_UTF8, 0, dropped[i], -1, NULL, 0, NULL, NULL);
+        if (need <= 0 || (size_t)need > cap - at) continue;
+        WideCharToMultiByte(CP_UTF8, 0, dropped[i], -1, (char *)out + at, need, NULL, NULL);
+        at += (size_t)need;
+        out[at - 1] = '\n';
+    }
+    forget_drops();
+    return (int64_t)at;
+}
+
+int64_t photo_vault_drops_waiting(void) { return dropped_n; }
+
+// 1 when Windows itself is shown in Thai.
+int64_t photo_vault_is_thai(void) { return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_THAI; }

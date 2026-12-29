@@ -52,3 +52,13 @@ pub const ICON_IMPORT: str = ""
 pub const ICON_INBOX: str = ""
 /// U+E8D7
 pub const ICON_KEY: str = ""
+/// U+E7AD
+pub const ICON_ROTATE: str = ""
+/// U+E8A3
+pub const ICON_ZOOM_IN: str = ""
+/// U+E71F
+pub const ICON_ZOOM_OUT: str = ""
+/// U+E91B
+pub const ICON_COVER: str = ""
+/// U+E8F4
+pub const ICON_ADD_FOLDER: str = ""

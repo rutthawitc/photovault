@@ -16,7 +16,7 @@ Package {
             c_sources: ["native/dialogs_win.c", "native/heic_win.c"]
             c_flags: ["-std=c17", "-Wall", "-Wextra"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
-            libs: ["ole32", "shell32", "user32", "uuid", "windowscodecs"]
+            libs: ["ole32", "shell32", "user32", "uuid", "windowscodecs", "comctl32"]
         }
     }
 }

@@ -110,8 +110,13 @@ pub fn Vault.unlock(dir: str, password: str) -> Vault needs { std.sys.Fs } fails
     let plain = unseal(key, "index", read_file(index_path(dir))?)?
     let index_text = std.text.from_utf8(plain) catch { _ => fail .Damaged }
     let index: Index = std.json.decode<Index>(index_text) catch { _ => fail .Damaged }
+    // Early versions stored a photo's whole Windows path as its name.
+    for p in mut index.photos { if std.path.is_abs_in(.Windows, p.name) { p.name = file_name(p.name) } }
     Vault { dir: dir.clone(), header: move header, key: move key, index: move index, open: [] }
 }
+
+/// The last part of a Windows path, whichever way its slashes lean.
+priv fn file_name(path: str) -> str { std.path.file_name_in(.Windows, path) ?? "Photo" }
 
 pub fn Vault.check_password(v: Vault, password: str) fails { VaultError } {
     let key = unwrap_vault_key(v.header, password)?
@@ -287,7 +292,7 @@ pub fn Vault.import(mut v: Vault, path: str, folder: str) -> str needs { std.sys
     errdefer remove_quiet(thumb_path(v.dir, id))
     let next = v.index.clone()
     next.photos.push(Photo {
-        id: id.clone(), folder: folder.clone(), name: std.path.file_name(path) ?? "Photo"
+        id: id.clone(), folder: folder.clone(), name: file_name(path)
         bytes: bytes.len(), w, h, added: std.sys.Clock.wall().ns, digest: move digest
         key: stored_key(key, id, under)?, favorite: false, hidden: false, trashed: 0
     })
@@ -384,6 +389,33 @@ pub fn Vault.export(v: Vault, id: str, dir: str) -> str needs { std.sys.Fs } fai
     }
     write_file(path, bytes)?
     path
+}
+
+/// Turns a photo a quarter clockwise wherever the app shows it.
+pub fn Vault.turn_photo(mut v: Vault, id: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let at = need_photo(v, id)?
+    let next = v.index.clone()
+    next.photos[at].turn = (next.photos[at].turn + 1) % 4
+    commit(mut v, move next)?
+}
+
+/// Makes a photo the cover of its folder, or takes it off if it already is.
+pub fn Vault.toggle_cover(mut v: Vault, id: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let at = need_photo(v, id)?
+    let folder = need_folder(v, v.index.photos[at].folder)?
+    let next = v.index.clone()
+    next.folders[folder].cover = if next.folders[folder].cover == id { "" } else { id.clone() }
+    commit(mut v, move next)?
+}
+
+/// The photo to show as a folder's cover, or `.None` when it can't or shouldn't be seen.
+pub fn Vault.cover_of(v: Vault, folder: u64, reveal: bool) -> Option<u64> {
+    let f = v.index.folders[folder]
+    if f.cover == "" || v.is_locked(f.id) || (f.hidden && !reveal) { return .None }
+    let .Some(at) = v.index.photo_at(f.cover) else { return .None }
+    let p = v.index.photos[at]
+    if p.folder != f.id || p.trashed > 0 || (p.hidden && !reveal) { return .None }
+    .Some(at)
 }
 
 /// Settings are part of the sealed index.
