@@ -157,6 +157,8 @@ pub struct Original {
 
 pub struct State {
     pub screen: Screen
+    /// True on macOS, where some wording differs.
+    pub mac: bool = false
     pub vault: Vault
     pub cost: Cost
     pub dialog: Dialog = .None
@@ -592,7 +594,7 @@ priv fn job_end(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sy
         }
         .Recycle => {
             s.originals = []
-            text = if good == 0 { tr(s.lang, "No originals were moved.") } else { fill(s.lang, "Moved {0} to the Recycle Bin. Empty it to finish.", ["$good"]) }
+            text = if good == 0 { tr(s.lang, "No originals were moved.") } else { fill(s.lang, os_text(s.mac, "Moved {0} to the Recycle Bin. Empty it to finish."), ["$good"]) }
             if failed > 0 { text.push(" "); text.push(fill(s.lang, "{0} stayed where they were, because they couldn't be checked or moved.", ["$failed"])) }
         }
         .None => return

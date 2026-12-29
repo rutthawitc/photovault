@@ -1,0 +1,23 @@
+/// What differs between Windows and macOS. The rest of the app is the same on both.
+namespace photo_vault
+
+/// The vault's folder, unless `PHOTO_VAULT_DIR` says otherwise. `home` is used on macOS and
+/// `appdata` on Windows.
+pub fn data_dir(mac: bool, home: str, appdata: str) -> str {
+    if mac { std.path.join(home, "Library/Application Support/PhotoVault") }
+    else { std.path.join(appdata, "PhotoVault") }
+}
+
+/// The app's text is written for Windows. This is what macOS says instead, where that differs.
+pub fn os_text(mac: bool, en: str) -> str {
+    if !mac { return en.clone() }
+    match en {
+        "The photo you imported is still on this PC, unprotected. Move it to the Recycle Bin? Its encrypted copy is checked first." => "The photo you imported is still on this Mac, unprotected. Move it to the Trash? Its encrypted copy is checked first."
+        "The {0} photos you imported are still on this PC, unprotected. Move them to the Recycle Bin? Each encrypted copy is checked first." => "The {0} photos you imported are still on this Mac, unprotected. Move them to the Trash? Each encrypted copy is checked first."
+        "Anyone can still open them until you empty the Recycle Bin." => "Anyone can still open them until you empty the Trash."
+        "Move to Recycle Bin" => "Move to macOS Trash"
+        "The backup in {0} takes the place of the vault on this PC." => "The backup in {0} takes the place of the vault on this Mac."
+        "Moved {0} to the Recycle Bin. Empty it to finish." => "Moved {0} to the macOS Trash. Empty it to finish."
+        _ => en.clone()
+    }
+}

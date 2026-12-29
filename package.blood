@@ -12,6 +12,11 @@ Package {
     windows: Windows { product: "Photo Vault", description: "Photo Vault" }
     ffi: Ffi {
         symbols: ["photo_vault_*"]
+        macos: Link {
+            c_sources: ["native/mac.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "ImageIO", "CoreGraphics", "CoreText", "UniformTypeIdentifiers"]
+        }
         windows: Link {
             c_sources: ["native/dialogs_win.c", "native/heic_win.c"]
             c_flags: ["-std=c17", "-Wall", "-Wextra"]

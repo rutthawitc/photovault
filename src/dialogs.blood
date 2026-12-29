@@ -10,6 +10,9 @@ extern service DialogSys {
     fn take_drops(mut out: [u8]) -> i64 = "photo_vault_take_drops"
     fn is_thai() -> i64 = "photo_vault_is_thai"
     fn alert(text: [u8]) = "photo_vault_alert"
+    fn is_mac() -> i64 = "photo_vault_is_mac"
+    /// Makes the icon font known where the system doesn't come with one.
+    fn register_icons() = "photo_vault_register_icons"
 }
 
 pub service Picker {

@@ -1,19 +1,39 @@
 # Photo Vault
 
-A Windows photo vault written in Blood with its native UI.
+A photo vault for Windows and macOS, written in Blood with its native UI.
 
 ## Run
 
-Open `build\PhotoVault.exe`. The vault is stored in `%LOCALAPPDATA%\PhotoVault`; set `PHOTO_VAULT_DIR` to use another folder.
+| | Open | The vault is stored in |
+|---|---|---|
+| Windows | `build\PhotoVault.exe` | `%LOCALAPPDATA%\PhotoVault` |
+| macOS | `build/Photo Vault.app` | `~/Library/Application Support/PhotoVault` |
+
+Set `PHOTO_VAULT_DIR` to use another folder.
 
 ## Build and test
+
+Built with Blood 0.0.26.
+
+### Windows
 
 LLVM must be on `PATH`, for example `C:\Program Files\LLVM\bin`.
 
     blood build photo_vault.main -o build/PhotoVault.exe
     blood test
 
+### macOS
+
+Needs macOS 15 or later on Apple silicon, and the Xcode command line tools (`xcode-select --install`). If `blood` isn't on `PATH`, set `BLOOD` to it.
+
+    scripts/build-mac.sh
+    scripts/test-mac.sh
+
+The app is signed only for the machine that built it. It isn't notarised, so a copy sent to another Mac is blocked until its owner allows it in **System Settings > Privacy & Security**.
+
 ## Good to know
+
+On macOS, read "Trash" for "Recycle Bin", "Mac" for "PC", and ⌘ for Ctrl. HEIC photos need nothing extra. Hiding the window from screenshots and screen sharing hasn't been checked on macOS, and newer capture tools may ignore it.
 
 - Forgotten passwords can't be recovered, for the vault or for a folder.
 - Importing encrypts a copy. Photo Vault then offers to move the originals to the Recycle Bin, after checking each encrypted copy against its original. They stay readable until you empty the Recycle Bin.
