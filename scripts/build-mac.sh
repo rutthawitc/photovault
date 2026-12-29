@@ -25,5 +25,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+# The hardened runtime keeps other programs from loading code into the app or reading its memory.
+codesign --force --options runtime --sign - "$app"
 echo "built $app"

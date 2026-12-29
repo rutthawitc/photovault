@@ -183,6 +183,8 @@ pub struct State {
     pub fails: u64 = 0
     pub retry_at: u64 = 0
     pub used_at: u64 = 0
+    /// The same moment by the wall clock, which keeps going while a Mac sleeps; `used_at` doesn't.
+    pub used_wall: i64 = 0
     pub thumbs: Vec<Thumb> = []
     /// Small pictures for folders in the sidebar.
     pub covers: Vec<Thumb> = []
@@ -327,7 +329,7 @@ priv fn show(mut s: State, move d: Dialog, mut cmds: ui.Cmds<Msg>) {
 
 /// Checks a new password and its repeat; sets the error when they won't do.
 priv fn new_password_ok(mut s: State) -> bool {
-    s.error = if s.password.text.len() < MIN_PASSWORD { fill(s.lang, "Use at least {0} characters.", ["$MIN_PASSWORD"]) }
+    s.error = if s.password.count() < MIN_PASSWORD { fill(s.lang, "Use at least {0} characters.", ["$MIN_PASSWORD"]) }
         else if s.password.text != s.repeat.text { tr(s.lang, "The passwords don't match.") }
         else { "" }
     s.error == ""
@@ -642,10 +644,28 @@ priv fn automatic(m: Msg) -> bool {
     m is .IdleTick | .ImportNext | .JobNext | .SlideTick | .WindowChanged | .FocusField | .ClearNote { .. }
 }
 
+/// True when the open vault has gone unused for longer than its auto-lock time.
+priv fn idle_too_long(s: State, now: u64, wall: i64) -> bool {
+    let limit = s.vault.index.auto_lock * 60000000000
+    if !(s.screen is .Open) || limit == 0 || busy(s) { return false }
+    (now > s.used_at && now - s.used_at > limit) || wall - s.used_wall > limit.to_i64()
+}
+
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     let now = std.sys.Clock.now()
+    let wall = std.sys.Clock.wall().ns
+    // Checked before every message, so a click just after the computer wakes can't keep the vault open.
+    if idle_too_long(s, now, wall) {
+        lock(mut s)
+        focus_soon(mut cmds)
+        refresh(mut s)
+        return
+    }
     let was_viewing = s.viewing.clone()
-    if !automatic(msg) || s.slideshow || busy(s) { s.used_at = now }
+    if !automatic(msg) || s.slideshow || busy(s) {
+        s.used_at = now
+        s.used_wall = wall
+    }
     match move msg {
         .EditPassword { change } => s.password.apply(change)
         .EditRepeat { change } => s.repeat.apply(change)
@@ -752,10 +772,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
             let field = first_field(s.dialog)
             if !(s.screen is .Open) { if s.dialog is .None { cmds.focus(gate("password")) } } else if field != "" { cmds.focus(panel(field)) }
         }
-        .IdleTick => {
-            let limit = s.vault.index.auto_lock * 60000000000
-            if s.screen is .Open && limit > 0 && now > s.used_at && now - s.used_at > limit { lock(mut s); focus_soon(mut cmds) }
-        }
+        // Only here to have the check above run while nothing else happens.
+        .IdleTick => {}
         .ClearNote { n } => if n == s.note_n { s.note = "" }
     }
     refresh(mut s)
