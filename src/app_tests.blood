@@ -214,6 +214,30 @@ test "an unused vault locks itself" {
     }
 }
 
+test "time asleep counts towards locking, and a click on waking doesn't reset it" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
+        let r = opened()
+        // Asleep, only the wall clock moves: the last use is an hour ago by it, and just now by the other.
+        r.d.s.used_wall -= 3600000000000
+        r.send(.Go { place: .Favorites })
+        assert r.d.s.screen is .Locked && r.d.s.vault.index.photos.is_empty()
+    }
+}
+
+test "a password's length is counted in characters, not bytes" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
+        let r = Rig.new(false)
+        r.typing(gate("password"), "กขค")
+        r.typing(gate("repeat"), "กขค")
+        r.press(gate("go"))
+        assert r.d.s.screen is .Setup && r.d.s.error != ""
+        r.typing(gate("password"), "งจฉชซ")
+        r.typing(gate("repeat"), "งจฉชซ")
+        r.press(gate("go"))
+        assert r.d.s.screen is .Open
+    }
+}
+
 test "originals go only when their encrypted copy matches" {
     provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()
