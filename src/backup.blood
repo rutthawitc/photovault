@@ -40,6 +40,8 @@ pub fn copy_photo(from: str, to: str, id: str) -> bool needs { std.sys.Fs } fail
 
 priv fn copy_index(from: str, to: str) needs { std.sys.Fs } fails { VaultError } {
     write_checked(index_path(to), read_file(index_path(from))?)?
+    // Left by a password change that hasn't finished; the index above needs it.
+    if there(next_index_path(from))? { write_checked(next_index_path(to), read_file(next_index_path(from))?)? }
     write_checked(header_path(to), read_file(header_path(from))?)?
 }
 
@@ -103,7 +105,7 @@ pub fn finish_restore(dir: str, from: str) -> str needs { std.sys.Fs, std.sys.Cl
             n += 1
         }
     }
-    let parts = ["vault.json", "index.bin", "photos", "thumbs"]
+    let parts = ["vault.json", "index.bin", "index.next.bin", "photos", "thumbs"]
     // Leftovers without a header aren't a vault, but they're moved aside all the same.
     for p in parts {
         if there(std.path.join(dir, p))? {
@@ -112,7 +114,10 @@ pub fn finish_restore(dir: str, from: str) -> str needs { std.sys.Fs, std.sys.Cl
         }
     }
     if old != "" { std.sys.Fs.make_dir_all(old) catch { e => fail disk(e) } }
-    for p in ["photos", "thumbs", "index.bin", "vault.json"] { moves.push(Move { from: std.path.join(work, p), to: std.path.join(dir, p) }) }
+    for p in ["photos", "thumbs", "index.bin", "index.next.bin", "vault.json"] {
+        if p == "index.next.bin" && !there(std.path.join(work, p))? { continue }
+        moves.push(Move { from: std.path.join(work, p), to: std.path.join(dir, p) })
+    }
     for i in 0..moves.len() {
         std.sys.Fs.rename(moves[i].from, moves[i].to) catch { e => {
             for back in 0..i {

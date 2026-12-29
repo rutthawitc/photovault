@@ -39,6 +39,80 @@ test "a vault opens again with its password and refuses another" {
     }
 }
 
+test "after a password change, the old password and header can't open the new index" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
+        let png = sample(8, 8, 1)?
+        std.sys.Fs.write("/a.png", png)?
+        let v = Vault.create("/v", "old", QUICK)?
+        let f = v.create_folder("F")?
+        v.set_folder_password(f, "folder")?
+        let id = v.import("/a.png", f)?
+        let old_header = std.sys.Fs.read("/v/vault.json")?
+        v.change_password("old", "new")?
+        assert v.read_photo(id)? == png
+        assert !std.sys.Fs.exists("/v/index.next.bin")?
+        // Changes made after it are sealed under the new key too.
+        let _ = v.create_folder("G")?
+        let w = Vault.unlock("/v", "new")?
+        assert w.index.folders.len() == 2
+        w.unlock_folder(f, "folder")?
+        assert w.read_photo(id)? == png
+        std.sys.Fs.write("/v/vault.json", old_header)?
+        assert (try Vault.unlock("/v", "old")) is .Err(.Damaged)
+    }
+}
+
+test "a password change cut short leaves a vault that opens" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
+        let v = Vault.create("/v", "old", QUICK)?
+        let _ = v.create_folder("F")?
+        let old_header = std.sys.Fs.read("/v/vault.json")?
+        let old_index = std.sys.Fs.read("/v/index.bin")?
+        v.change_password("old", "new")?
+        let new_header = std.sys.Fs.read("/v/vault.json")?
+        let new_index = std.sys.Fs.read("/v/index.bin")?
+
+        // Stopped before the header: nothing has changed, and the spare index goes.
+        std.sys.Fs.write("/v/vault.json", old_header)?
+        std.sys.Fs.write("/v/index.bin", old_index)?
+        std.sys.Fs.write("/v/index.next.bin", new_index)?
+        assert (try Vault.unlock("/v", "new")) is .Err(.WrongPassword)
+        assert Vault.unlock("/v", "old")?.index.folders.len() == 1
+        assert !std.sys.Fs.exists("/v/index.next.bin")?
+
+        // Stopped after it: a backup made now opens, and so does the vault, which is then put right.
+        std.sys.Fs.write("/v/vault.json", new_header)?
+        std.sys.Fs.write("/v/index.next.bin", new_index)?
+        std.sys.Fs.make_dir_all("/bk")?
+        let path = v.begin_backup("/bk")?
+        v.finish_backup(path)?
+        assert (try Vault.unlock("/v", "old")) is .Err(.WrongPassword)
+        assert Vault.unlock("/v", "new")?.index.folders.len() == 1
+        assert !std.sys.Fs.exists("/v/index.next.bin")? && std.sys.Fs.read("/v/index.bin")? == new_index
+        let _ = begin_restore("/n", path)?
+        let _ = finish_restore("/n", path)?
+        assert Vault.unlock("/n", "new")?.index.folders.len() == 1
+    }
+}
+
+test "a password change that can't be saved keeps the old password" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
+        let v = Vault.create("/v", "old", QUICK)?
+        // A folder in a file's place makes saving that file fail.
+        std.sys.Fs.make_dir_all("/v/index.next.bin/x")?
+        assert (try v.change_password("old", "new")) is .Err(.Disk { .. })
+        std.sys.Fs.remove_tree("/v/index.next.bin")?
+        let header = std.sys.Fs.read("/v/vault.json")?
+        std.sys.Fs.remove("/v/vault.json")?
+        std.sys.Fs.make_dir_all("/v/vault.json/x")?
+        assert (try v.change_password("old", "new")) is .Err(.Disk { .. })
+        std.sys.Fs.remove_tree("/v/vault.json")?
+        std.sys.Fs.write("/v/vault.json", header)?
+        let _ = v.create_folder("F")?
+        assert Vault.unlock("/v", "old")?.index.folders.len() == 1
+    }
+}
+
 test "folders can be created, renamed, hidden and deleted" {
     provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
         let v = Vault.create("/v", "pw", QUICK)?

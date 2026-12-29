@@ -2,6 +2,7 @@
 ///
 ///     vault.json          cost, salt, and the vault key sealed under the password
 ///     index.bin           folders, photo details and photo keys, sealed under the vault key
+///     index.next.bin      only while the password changes: the index, sealed under the next key
 ///     photos/<id>.bin     an original, sealed under its own key
 ///     thumbs/<id>.bin     its thumbnail, sealed under the same key
 ///
@@ -61,6 +62,7 @@ priv fn remove_quiet(path: str) needs { std.sys.Fs } {
 
 priv fn header_path(dir: str) -> str { std.path.join(dir, "vault.json") }
 priv fn index_path(dir: str) -> str { std.path.join(dir, "index.bin") }
+priv fn next_index_path(dir: str) -> str { std.path.join(dir, "index.next.bin") }
 priv fn photo_path(dir: str, id: str) -> str { std.path.join(std.path.join(dir, "photos"), "$id.bin") }
 priv fn thumb_path(dir: str, id: str) -> str { std.path.join(std.path.join(dir, "thumbs"), "$id.bin") }
 
@@ -103,11 +105,33 @@ priv fn unwrap_vault_key(h: Header, password: str) -> Vec<u8> fails { VaultError
     key
 }
 
+priv fn read_index(path: str, key: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } fails { VaultError } { unseal(key, "index", read_file(path)?)? }
+
+/// Puts a sealed index in place. The spare copy goes only once that has worked.
+priv fn settle_index(dir: str, sealed: Vec<u8>) needs { std.sys.Fs } {
+    if (try write_file(index_path(dir), sealed)) is .Ok(_) { remove_quiet(next_index_path(dir)) }
+}
+
+/// Opens the index, finishing a password change that was cut short after the new header was saved.
+priv fn open_index(dir: str, key: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } fails { VaultError } {
+    match try read_index(index_path(dir), key) {
+        .Ok(plain) => {
+            remove_quiet(next_index_path(dir))
+            plain
+        }
+        .Err(e) => {
+            let plain = read_index(next_index_path(dir), key) catch { _ => fail e }
+            if (try read_file(next_index_path(dir))) is .Ok(sealed) { settle_index(dir, sealed) }
+            plain
+        }
+    }
+}
+
 pub fn Vault.unlock(dir: str, password: str) -> Vault needs { std.sys.Fs } fails { VaultError } {
     let text = std.text.from_utf8(read_file(header_path(dir))?) catch { _ => fail .Damaged }
     let header: Header = std.json.decode<Header>(text) catch { _ => fail .Damaged }
     let key = unwrap_vault_key(header, password)?
-    let plain = unseal(key, "index", read_file(index_path(dir))?)?
+    let plain = open_index(dir, key)?
     let index_text = std.text.from_utf8(plain) catch { _ => fail .Damaged }
     let index: Index = std.json.decode<Index>(index_text) catch { _ => fail .Damaged }
     // Early versions stored a photo's whole Windows path as its name.
@@ -126,11 +150,36 @@ pub fn Vault.check_password(v: Vault, password: str) fails { VaultError } {
     wipe(mut key)
 }
 
+/// True when the header on disk is `h`.
+priv fn header_is(dir: str, h: Header) -> bool needs { std.sys.Fs } {
+    let bytes = read_file(header_path(dir)) catch { _ => return false }
+    bytes == std.bytes.of_str(std.json.encode(h))
+}
+
+/// Changes the password and the vault key with it, so the old password and an old `vault.json`
+/// can't open the vault as it is from now on. Photo keys stay: a copy that has them has the photos.
+///
+/// The new index is saved beside the old one, then the header, which is the moment the change
+/// happens. Stopped before that, the old password opens the old index; after it, the new password
+/// opens the new one.
 pub fn Vault.change_password(mut v: Vault, old: str, new: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
     v.check_password(old)?
-    let header = wrap_vault_key(v.key, new, v.header.cost)?
-    save_header(v.dir, header)?
+    let key = random_bytes(KEY_LEN)?
+    let header = wrap_vault_key(key, new, v.header.cost)?
+    let sealed = seal(key, "index", std.bytes.of_str(std.json.encode(v.index)))?
+    write_file(next_index_path(v.dir), sealed)?
+    if (try save_header(v.dir, header)) is .Err(e) {
+        // The new header may have landed even so. Put the old one back, or go by what's there.
+        if (try save_header(v.dir, v.header)) is .Ok(_) {
+            remove_quiet(next_index_path(v.dir))
+            fail e
+        }
+        if !header_is(v.dir, header) { fail e }
+    }
+    wipe(mut v.key)
+    v.key = move key
     v.header = move header
+    settle_index(v.dir, sealed)
 }
 
 pub fn Vault.save(v: Vault) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {

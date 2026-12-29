@@ -64,7 +64,7 @@ On macOS, read "Trash" for "Recycle Bin", "Mac" for "PC", and ⌘ for Ctrl. HEIC
 - Importing encrypts a copy. Photo Vault then offers to move the originals to the Recycle Bin, after checking each encrypted copy against its original. They stay readable until you empty the Recycle Bin.
 - **Settings > Back up vault** makes an encrypted copy of everything. Keep it on another drive.
 - **Restore from a backup** is on the password screen. A vault already on the PC is moved into a `replaced` folder, not deleted.
-- A backup keeps the password it was made with, even if you change the vault's password later.
+- A backup keeps the password it was made with, even if you change the vault's password later. That password opens the backup, but not the vault as it is after the change.
 - iPhone HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store. The original file is what gets stored and exported.
 - Drop photos or folders on the window to import them. Folders are searched for photos, including their subfolders.
 - Rotating changes how a photo is shown. The stored file, and so an export, stays as it was.
