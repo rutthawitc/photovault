@@ -33,13 +33,13 @@ priv fn Rig.show(mut r: Rig) {
     let _ = r.w.step_with(r.d, mut r.sh, ui.OutlineText {}, draw_desk)
 }
 
-priv fn Rig.input(mut r: Rig, ev: ui.Input) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn Rig.input(mut r: Rig, ev: ui.Input) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     r.w.input_with(mut r.d, ev, draw_desk, { mut d, move m, move c => d.inbox.push(move m); c })
     for m in move std.mem.take(mut r.d.inbox) { r.send(move m) }
 }
 
 /// Runs a message and the messages it sends on. Timers don't run.
-priv fn Rig.send(mut r: Rig, move m: Msg) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn Rig.send(mut r: Rig, move m: Msg) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     let next: Vec<Msg> = [move m]
     while !next.is_empty() {
         let now = next.pop() catch { _ => return }
@@ -50,9 +50,9 @@ priv fn Rig.send(mut r: Rig, move m: Msg) needs { std.sys.Fs, std.sys.Random, st
     r.show()
 }
 
-priv fn Rig.press(mut r: Rig, id: ui.Id) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } { r.input(.Activate { id }) }
+priv fn Rig.press(mut r: Rig, id: ui.Id) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } { r.input(.Activate { id }) }
 
-priv fn Rig.typing(mut r: Rig, id: ui.Id, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn Rig.typing(mut r: Rig, id: ui.Id, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     r.input(.Focus { id })
     r.input(.Commit { text: text.clone() })
 }
@@ -71,7 +71,7 @@ priv fn side(name: str) -> ui.Id { ui.key("root").child("body").child("side").ch
 priv fn head(name: str) -> ui.Id { ui.key("root").child("body").child("main").child("head").child(name) }
 
 test "set up, type passwords, lock and unlock through the window" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = Rig.new(false)
         r.typing(gate("password"), "short")
         r.press(gate("go"))
@@ -100,7 +100,7 @@ test "set up, type passwords, lock and unlock through the window" {
     }
 }
 
-priv fn opened() -> Rig needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn opened() -> Rig needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     files()
     let r = Rig.new(false)
     r.typing(gate("password"), "password1")
@@ -109,24 +109,24 @@ priv fn opened() -> Rig needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picke
     r
 }
 
-priv fn import_all(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn import_all(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     r.press(head("import"))
     // The command queue runs the first file; the timer that asks for the rest isn't running here.
     while !r.d.s.import.waiting.is_empty() { r.send(.ImportNext) }
     assert r.d.s.dialog is .Originals && r.d.s.originals.len() == 2
 }
 
-priv fn keep(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn keep(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     r.press(panel("actions").child("cancel"))
     assert r.d.s.dialog is .None && r.d.s.originals.is_empty()
 }
 
-priv fn finish_job(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+priv fn finish_job(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     while !(r.d.s.job.kind is .None) { r.send(.JobNext) }
 }
 
 test "make a folder, import into it, protect it and open it again" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()
         r.press(side("folders-head").child("new"))
         r.typing(panel("name"), "Family")
@@ -160,7 +160,7 @@ test "make a folder, import into it, protect it and open it again" {
 }
 
 test "hide, reveal, view, trash and erase photos" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()
         import_all(mut r)
         keep(mut r)
@@ -203,7 +203,7 @@ test "hide, reveal, view, trash and erase photos" {
 }
 
 test "an unused vault locks itself" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()
         std.sys.Clock.Test.advance(std.time.seconds(290))
         r.send(.IdleTick)
@@ -215,7 +215,7 @@ test "an unused vault locks itself" {
 }
 
 test "originals go only when their encrypted copy matches" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()
         import_all(mut r)
         std.sys.Fs.write("/in/b.png", b"edited since")?
@@ -240,7 +240,7 @@ test "originals go only when their encrypted copy matches" {
 }
 
 test "back up, lose the vault, and restore" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Fake } {
         let r = opened()
         std.sys.Fs.make_dir_all("/bk")?
         import_all(mut r)
@@ -283,5 +283,14 @@ test "back up, lose the vault, and restore" {
         n.press(gate("go"))
         assert n.d.s.screen is .Open && n.d.s.vault.index.photos.len() == 1
         assert n.d.s.vault.read_photo(n.d.s.vault.index.photos[0].id)? == std.sys.Fs.read("/in/b.png")?
+    }
+}
+
+test "an import says when HEIC needs extensions" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed, Heic.Missing } {
+        let r = opened()
+        std.sys.Fs.write("/in/bad.txt", heic_bytes())?
+        import_all(mut r)
+        assert r.d.s.note.contains("Imported 2.") && r.d.s.note.contains("1 HEIC photos need")
     }
 }

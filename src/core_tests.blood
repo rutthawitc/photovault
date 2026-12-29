@@ -23,7 +23,7 @@ test "sealed bytes open only with the same key and label" {
 }
 
 test "a vault opens again with its password and refuses another" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
         assert !vault_exists("/v")?
         let v = Vault.create("/v", "correct horse", QUICK)?
         let id = v.create_folder("  Trips ")?
@@ -40,7 +40,7 @@ test "a vault opens again with its password and refuses another" {
 }
 
 test "folders can be created, renamed, hidden and deleted" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
         let v = Vault.create("/v", "pw", QUICK)?
         let a = v.create_folder("One")?
         let b = v.create_folder("Two")?
@@ -60,7 +60,7 @@ test "folders can be created, renamed, hidden and deleted" {
 }
 
 test "photos survive import, folder passwords, moves, trash and export" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
         std.sys.Clock.Test.advance(std.time.seconds(10))
         let png = sample(40, 20, 7)?
         std.sys.Fs.make_dir_all("/in")?
@@ -115,7 +115,7 @@ test "photos survive import, folder passwords, moves, trash and export" {
 }
 
 test "removing a folder password keeps its photos readable" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
         let png = sample(8, 8, 1)?
         std.sys.Fs.write("/a.png", png)?
         let v = Vault.create("/v", "pw", QUICK)?
@@ -187,7 +187,7 @@ test "a password field keeps the text and shows bullets" {
 }
 
 test "backups refuse bad places and unfinished copies" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
         let v = Vault.create("/v", "pw", QUICK)?
         std.sys.Fs.make_dir_all("/bk")?
         assert (try v.begin_backup("/v")) is .Err(.InsideVault)
@@ -199,5 +199,31 @@ test "backups refuse bad places and unfinished copies" {
         assert (try begin_restore("/v", "/v")) is .Err(.NotABackup)
         assert begin_restore("/n", path)?.is_empty()
         assert (try copy_photo("/v", path, "nope")) is .Ok(false)
+    }
+}
+
+pub fn heic_bytes() -> Vec<u8> { [0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 1, 2, 3] }
+
+/// Reads every HEIC as the same upright 2 by 4 picture.
+pub layer Heic.Fake: Heic {
+    fn size(_b: Vec<u8>) -> (u32, u32) fails { VaultError } { (2, 4) }
+    fn decode(_b: Vec<u8>) -> image.Image fails { VaultError } { image.Image { w: 2, h: 4, pixels: Vec.filled<u8>(32, 200) } }
+}
+
+pub layer Heic.Missing: Heic {
+    fn size(_b: Vec<u8>) -> (u32, u32) fails { VaultError } { fail .NeedsHeic }
+    fn decode(_b: Vec<u8>) -> image.Image fails { VaultError } { fail .NeedsHeic }
+}
+
+test "HEIC photos are found by content and kept as they were" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Heic.Fake } {
+        assert is_heic(heic_bytes()) && !is_heic([0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'p', '4', '2']) && !is_heic([1, 2])
+        std.sys.Fs.write("/a.jpg", heic_bytes())?
+        let v = Vault.create("/v", "pw", QUICK)?
+        let id = v.import("/a.jpg", "")?
+        assert v.index.photos[0].w == 2 && v.index.photos[0].h == 4
+        assert v.read_photo(id)? == heic_bytes()
+        assert fitted(v.read_photo(id)?, 100)?.h == 4
+        assert image.decode(v.read_thumb(id)?, image.Caps.default())?.w == THUMB_SIDE
     }
 }

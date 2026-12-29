@@ -82,9 +82,19 @@ pub fn oriented(move src: image.Image, o: u64) -> image.Image {
 }
 
 /// Reads the header only: the size as shown, after rotation.
-pub fn measure(bytes: Vec<u8>) -> (u32, u32) fails { VaultError } {
+pub fn measure(bytes: Vec<u8>) -> (u32, u32) needs { Heic } fails { VaultError } {
+    if is_heic(bytes) {
+        let (w, h) = Heic.size(bytes)?
+        if w.to_u64() * h.to_u64() > MAX_PIXELS { fail .NotAPhoto }
+        return (w, h)
+    }
     let head = image.inspect(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
     if orientation(bytes) >= 5 { (head.h, head.w) } else { (head.w, head.h) }
+}
+
+priv fn decoded(bytes: Vec<u8>) -> image.Image needs { Heic } fails { VaultError } {
+    if is_heic(bytes) { return Heic.decode(bytes)? }
+    image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
 }
 
 priv fn scaled(move src: image.Image, w: u64, h: u64) -> image.Image fails { VaultError } {
@@ -93,8 +103,8 @@ priv fn scaled(move src: image.Image, w: u64, h: u64) -> image.Image fails { Vau
 }
 
 /// The whole picture, upright, no side longer than `side`.
-pub fn fitted(bytes: Vec<u8>, side: u32) -> image.Image fails { VaultError } {
-    let src = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
+pub fn fitted(bytes: Vec<u8>, side: u32) -> image.Image needs { Heic } fails { VaultError } {
+    let src = decoded(bytes)?
     let w = src.w.to_u64()
     let h = src.h.to_u64()
     let long = std.num.max(w, h)
@@ -105,8 +115,8 @@ pub fn fitted(bytes: Vec<u8>, side: u32) -> image.Image fails { VaultError } {
 }
 
 /// The middle square of the picture, `THUMB_SIDE` wide, as a JPEG.
-pub fn thumbnail(bytes: Vec<u8>) -> Vec<u8> fails { VaultError } {
-    let src = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
+pub fn thumbnail(bytes: Vec<u8>) -> Vec<u8> needs { Heic } fails { VaultError } {
+    let src = decoded(bytes)?
     let side = THUMB_SIDE.to_u64()
     let w = src.w.to_u64()
     let h = src.h.to_u64()

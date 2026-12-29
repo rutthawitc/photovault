@@ -1,0 +1,42 @@
+/// HEIC photos, as iPhones take them, read by the decoder Windows provides. It turns pictures
+/// upright itself, so their EXIF orientation must not be applied again.
+namespace photo_vault
+
+extern service HeicSys {
+    fn size(data: [u8]) -> i64 = "photo_vault_heic_size"
+    fn pixels(data: [u8], mut out: [u8]) -> i64 = "photo_vault_heic_pixels"
+}
+
+/// A service so tests don't depend on which extensions a PC has.
+pub service Heic {
+    fn size(bytes: Vec<u8>) -> (u32, u32) fails { VaultError }
+    fn decode(bytes: Vec<u8>) -> image.Image fails { VaultError }
+}
+
+/// True for the HEIF family of files, going by their first bytes rather than their name.
+pub fn is_heic(b: [u8]) -> bool {
+    if b.len() < 12 || b[4] != 'f' || b[5] != 't' || b[6] != 'y' || b[7] != 'p' { return false }
+    let brand = std.text.from_utf8_slice(b[8..12]) ?? ""
+    ["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"].any { x => x == brand }
+}
+
+priv fn refused(code: i64) -> VaultError { if code == -2 { .NeedsHeic } else { .NotAPhoto } }
+
+pub layer Heic.Native: Heic needs { HeicSys } {
+    fn size(bytes: Vec<u8>) -> (u32, u32) fails { VaultError } {
+        let n = HeicSys.size(bytes.view_of())
+        if n <= 0 { fail refused(n) }
+        ((n / 4294967296).to_u32(), (n % 4294967296).to_u32())
+    }
+    fn decode(bytes: Vec<u8>) -> image.Image fails { VaultError } {
+        let n = HeicSys.size(bytes.view_of())
+        if n <= 0 { fail refused(n) }
+        let w = (n / 4294967296).to_u32()
+        let h = (n % 4294967296).to_u32()
+        if w.to_u64() * h.to_u64() > MAX_PIXELS { fail .NotAPhoto }
+        let pixels = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
+        let done = HeicSys.pixels(bytes.view_of(), mut pixels)
+        if done != 1 { fail refused(done) }
+        image.Image { w, h, pixels: move pixels }
+    }
+}

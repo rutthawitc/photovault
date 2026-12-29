@@ -4,7 +4,7 @@ namespace photo_vault
 /// How many thumbnails to load between frames, so scrolling and typing stay smooth.
 priv const PER_TURN: u64 = 6
 
-pub fn sync_images(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs } {
+pub fn sync_images(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs, Heic } {
     let wanted = s.page_ids()
     let changed = false
     let i: u64 = 0
@@ -43,7 +43,7 @@ pub fn sync_images(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost
     changed
 }
 
-priv fn load_full(s: State) -> image.Image needs { std.sys.Fs } fails { VaultError } {
+priv fn load_full(s: State) -> image.Image needs { std.sys.Fs, Heic } fails { VaultError } {
     fitted(s.vault.read_photo(s.viewing)?, VIEW_SIDE)?
 }
 

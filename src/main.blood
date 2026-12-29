@@ -17,7 +17,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if s.slideshow { sh.every("slide", std.time.seconds(4), .SlideTick) }
 }
 
-priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, std.sys.Clock, DialogSys, Picker } fails { VaultError } {
+priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, std.sys.Clock, DialogSys, Picker, Heic } fails { VaultError } {
     std.sys.Fs.make_dir_all(dir) catch { e => fail .Disk { detail: "${e.path} (${e.kind})" } }
     // Two windows on one vault would overwrite each other's index.
     let held = std.sys.Fs.try_lock_path(std.path.join(dir, "vault.lock")) catch { e => fail .Disk { detail: "${e.path} (${e.kind})" } }
@@ -43,7 +43,7 @@ priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, s
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, DialogSys, Picker.Native, std.sys.Host } {
+    provide { ui.WindowHost, DialogSys, HeicSys, Picker.Native, Heic.Native, std.sys.Host } {
         run(vault_dir()) catch { e => { DialogSys.alert(std.bytes.of_str(e.message())); 1 } }
     }
 }

@@ -18,6 +18,8 @@ pub enum VaultError {
     BadName
     NameTaken
     NotAPhoto
+    /// Windows lacks the extensions that read HEIC.
+    NeedsHeic
     Duplicate
     NotABackup
     InsideVault
@@ -34,6 +36,7 @@ pub fn VaultError.message(e: VaultError) -> str {
         .BadName => "Enter a name of up to 120 characters."
         .NameTaken => "A folder with that name already exists."
         .NotAPhoto => "This file isn't a photo Photo Vault can read."
+        .NeedsHeic => "Windows needs the HEIF Image and HEVC Video extensions from the Microsoft Store to read this photo."
         .Duplicate => "This photo is already in the vault."
         .NotABackup => "That folder isn't a finished Photo Vault backup."
         .InsideVault => "Choose a folder outside the vault, ideally on another drive."

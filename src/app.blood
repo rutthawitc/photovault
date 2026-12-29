@@ -83,6 +83,8 @@ pub struct Import {
     pub added: u64 = 0
     pub skipped: u64 = 0
     pub failed: u64 = 0
+    /// HEIC photos this PC lacks the extensions for.
+    pub no_heic: u64 = 0
     pub total: u64 = 0
 }
 
@@ -401,12 +403,13 @@ priv fn step(mut s: State, back: bool) {
     }
 }
 
-priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Heic } {
     let path = s.import.waiting.remove(0) catch { _ => return }
     let folder = s.import.folder.clone()
     match try s.vault.import(path, folder) {
         .Ok(id) => { s.import.added += 1; s.originals.push(Original { id: id.clone(), path: path.clone() }) }
         .Err(.Duplicate) => s.import.skipped += 1
+        .Err(.NeedsHeic) => s.import.no_heic += 1
         .Err(_) => s.import.failed += 1
     }
     if !s.import.waiting.is_empty() {
@@ -417,6 +420,7 @@ priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, st
     if s.import.skipped > 0 { text.push(", skipped ${s.import.skipped} already here") }
     if s.import.failed > 0 { text.push(", couldn't read ${s.import.failed}") }
     text.push(".")
+    if s.import.no_heic > 0 { text.push(" ${s.import.no_heic} HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store.") }
     s.import = Import {}
     say(mut s, text, mut cmds)
 }
@@ -546,7 +550,7 @@ priv fn automatic(m: Msg) -> bool {
     m is .IdleTick | .ImportNext | .JobNext | .SlideTick | .WindowChanged | .FocusField | .ClearNote { .. }
 }
 
-pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker, Heic } {
     let now = std.sys.Clock.now()
     if !automatic(msg) || s.slideshow || busy(s) { s.used_at = now }
     match move msg {

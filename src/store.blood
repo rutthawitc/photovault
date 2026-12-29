@@ -271,7 +271,7 @@ pub fn Vault.lock_folder(mut v: Vault, id: str) {
 
 // Photos
 
-pub fn Vault.import(mut v: Vault, path: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { VaultError } {
+pub fn Vault.import(mut v: Vault, path: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Heic } fails { VaultError } {
     if folder != "" { let _ = need_folder(v, folder)? }
     let under = folder_key(v, folder)?
     let bytes = read_file(path)?

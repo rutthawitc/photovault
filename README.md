@@ -20,6 +20,7 @@ LLVM must be on `PATH`, for example `C:\Program Files\LLVM\bin`.
 - **Settings > Back up vault** makes an encrypted copy of everything. Keep it on another drive.
 - **Restore from a backup** is on the password screen. A vault already on the PC is moved into a `replaced` folder, not deleted.
 - A backup keeps the password it was made with, even if you change the vault's password later.
+- iPhone HEIC photos need the HEIF Image and HEVC Video extensions from the Microsoft Store. The original file is what gets stored and exported.
 - Exported photos are not encrypted.
 - Photos use AES-256-GCM, with keys protected by Argon2id. Blood is early software and its cryptography has not been audited, so keep a backup of anything important.
 

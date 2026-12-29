@@ -65,7 +65,7 @@ static int64_t pick_open(DWORD extra, const COMDLG_FILTERSPEC *types, UINT type_
 
 int64_t photo_vault_pick_photos(uint8_t *out, size_t cap) {
     static const COMDLG_FILTERSPEC types[] = {
-        { L"Photos", L"*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.tga;*.qoi" },
+        { L"Photos", L"*.jpg;*.jpeg;*.heic;*.heif;*.png;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.tga;*.qoi" },
         { L"All files", L"*.*" },
     };
     return pick_open(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST, types, 2, L"Import photos", out, cap);
