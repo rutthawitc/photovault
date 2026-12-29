@@ -1,0 +1,22 @@
+/// Photo Vault: an encrypted photo library with a native window.
+Package {
+    name: "photo_vault"
+    version: "0.1.0"
+    entry: "photo_vault.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [Dep { name: "ui.doc", source: .Blood }]
+    windows: Windows { product: "Photo Vault", description: "Photo Vault" }
+    ffi: Ffi {
+        symbols: ["photo_vault_*"]
+        windows: Link {
+            c_sources: ["native/dialogs_win.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+            libs: ["ole32", "shell32", "user32", "uuid"]
+        }
+    }
+}

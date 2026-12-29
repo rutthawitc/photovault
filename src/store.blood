@@ -1,0 +1,395 @@
+/// The vault on disk.
+///
+///     vault.json          cost, salt, and the vault key sealed under the password
+///     index.bin           folders, photo details and photo keys, sealed under the vault key
+///     photos/<id>.bin     an original, sealed under its own key
+///     thumbs/<id>.bin     its thumbnail, sealed under the same key
+///
+/// Only photo keys depend on a folder, so moving, hiding and changing passwords never rewrite
+/// photos.
+namespace photo_vault
+
+@derive(Eq, std.Json)
+pub struct Header {
+    pub version: u64
+    pub cost: Cost
+    pub salt: str
+    pub wrapped: str
+}
+
+pub struct OpenFolder {
+    pub id: str
+    pub key: Vec<u8>
+}
+
+/// An unlocked vault. `Vault.closed` holds no keys and no index.
+pub struct Vault {
+    pub dir: str
+    pub header: Header
+    pub key: Vec<u8>
+    pub index: Index
+    pub open: Vec<OpenFolder>
+}
+
+pub fn Vault.closed(dir: str) -> Vault {
+    let cost = STRONG
+    Vault { dir: dir.clone(), header: Header { version: 1, cost, salt: "", wrapped: "" }, key: [], index: Index.empty(), open: [] }
+}
+
+pub fn Vault.close(mut v: Vault) {
+    wipe(mut v.key)
+    for f in mut v.open { wipe(mut f.key) }
+    v.open.clear()
+    v.index = Index.empty()
+}
+
+priv fn disk(e: std.sys.IoError) -> VaultError {
+    VaultError.Disk { detail: "${e.path} (${e.kind})" }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { VaultError } {
+    std.sys.Fs.read(path) catch { e => fail disk(e) }
+}
+
+priv fn write_file(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { VaultError } {
+    std.sys.Fs.write_atomic(path, bytes) catch { e => fail disk(e) }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn header_path(dir: str) -> str { std.path.join(dir, "vault.json") }
+priv fn index_path(dir: str) -> str { std.path.join(dir, "index.bin") }
+priv fn photo_path(dir: str, id: str) -> str { std.path.join(std.path.join(dir, "photos"), "$id.bin") }
+priv fn thumb_path(dir: str, id: str) -> str { std.path.join(std.path.join(dir, "thumbs"), "$id.bin") }
+
+pub fn vault_exists(dir: str) -> bool needs { std.sys.Fs } fails { VaultError } {
+    std.sys.Fs.exists(header_path(dir)) catch { e => fail disk(e) }
+}
+
+priv fn new_id() -> str needs { std.sys.Random } fails { VaultError } { to_hex(random_bytes(16)?) }
+
+priv fn wrap_vault_key(key: Vec<u8>, password: str, cost: Cost) -> Header needs { std.sys.Random } fails { VaultError } {
+    let salt = random_bytes(16)?
+    let outer = derive_key(password, salt, cost)?
+    let wrapped = seal(outer, "vault-key", key)?
+    wipe(mut outer)
+    Header { version: 1, cost, salt: to_hex(salt), wrapped: to_hex(wrapped) }
+}
+
+priv fn save_header(dir: str, h: Header) needs { std.sys.Fs } fails { VaultError } {
+    write_file(header_path(dir), std.bytes.of_str(std.json.encode(h)))?
+}
+
+/// Makes a new vault in `dir` and leaves it unlocked. Refuses a folder that already has one.
+pub fn Vault.create(dir: str, password: str, cost: Cost) -> Vault needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    if vault_exists(dir)? { fail .Disk { detail: "a vault already exists in $dir" } }
+    std.sys.Fs.make_dir_all(std.path.join(dir, "photos")) catch { e => fail disk(e) }
+    std.sys.Fs.make_dir_all(std.path.join(dir, "thumbs")) catch { e => fail disk(e) }
+    let key = random_bytes(KEY_LEN)?
+    let header = wrap_vault_key(key, password, cost)?
+    let v = Vault { dir: dir.clone(), header: move header, key: move key, index: Index.empty(), open: [] }
+    // The index goes first: a vault without a header is simply not there yet.
+    v.save()?
+    save_header(dir, v.header)?
+    v
+}
+
+priv fn unwrap_vault_key(h: Header, password: str) -> Vec<u8> fails { VaultError } {
+    let outer = derive_key(password, from_hex(h.salt)?, h.cost)?
+    let key = unseal(outer, "vault-key", from_hex(h.wrapped)?) catch { _ => fail .WrongPassword }
+    wipe(mut outer)
+    key
+}
+
+pub fn Vault.unlock(dir: str, password: str) -> Vault needs { std.sys.Fs } fails { VaultError } {
+    let text = std.text.from_utf8(read_file(header_path(dir))?) catch { _ => fail .Damaged }
+    let header: Header = std.json.decode<Header>(text) catch { _ => fail .Damaged }
+    let key = unwrap_vault_key(header, password)?
+    let plain = unseal(key, "index", read_file(index_path(dir))?)?
+    let index_text = std.text.from_utf8(plain) catch { _ => fail .Damaged }
+    let index: Index = std.json.decode<Index>(index_text) catch { _ => fail .Damaged }
+    Vault { dir: dir.clone(), header: move header, key: move key, index: move index, open: [] }
+}
+
+pub fn Vault.check_password(v: Vault, password: str) fails { VaultError } {
+    let key = unwrap_vault_key(v.header, password)?
+    wipe(mut key)
+}
+
+pub fn Vault.change_password(mut v: Vault, old: str, new: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    v.check_password(old)?
+    let header = wrap_vault_key(v.key, new, v.header.cost)?
+    save_header(v.dir, header)?
+    v.header = move header
+}
+
+pub fn Vault.save(v: Vault) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let plain = std.bytes.of_str(std.json.encode(v.index))
+    write_file(index_path(v.dir), seal(v.key, "index", plain)?)?
+}
+
+/// Saves `next` and only then adopts it, so a failed write leaves the vault as it was.
+priv fn commit(mut v: Vault, move next: Index) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let plain = std.bytes.of_str(std.json.encode(next))
+    write_file(index_path(v.dir), seal(v.key, "index", plain)?)?
+    v.index = move next
+}
+
+// Folder keys
+
+pub fn Vault.open_ids(v: Vault) -> Vec<str> { [f.id.clone() for f in v.open] }
+
+/// True when the folder has a password that hasn't been entered this session.
+pub fn Vault.is_locked(v: Vault, folder: str) -> bool {
+    if v.index.folder_at(folder) is .Some(at) {
+        return v.index.folders[at].lock is .Some(_) && !v.open.any { f => f.id == folder }
+    }
+    false
+}
+
+/// The key that seals photo keys in `folder`, or `.None` when it has no password.
+priv fn folder_key(v: Vault, folder: str) -> Option<Vec<u8>> fails { VaultError } {
+    if v.is_locked(folder) { fail .FolderLocked }
+    if v.open.find_index({ f => f.id == folder }) is .Some(at) { return .Some(v.open[at].key.clone()) }
+    .None
+}
+
+priv fn photo_key(v: Vault, p: Photo) -> Vec<u8> fails { VaultError } {
+    let raw = from_hex(p.key)?
+    if folder_key(v, p.folder)? is .Some(k) { unseal(k, "photo-key:${p.id}", raw)? } else { raw }
+}
+
+/// A photo key as it's stored in a folder whose key is `under`.
+priv fn stored_key(key: Vec<u8>, id: str, under: Option<Vec<u8>>) -> str needs { std.sys.Random } fails { VaultError } {
+    if under is .Some(k) { to_hex(seal(k, "photo-key:$id", key)?) } else { to_hex(key) }
+}
+
+// Folders
+
+priv fn check_folder_name(ix: Index, raw: str, but: str) -> str fails { VaultError } {
+    let .Some(name) = clean_name(raw) else { fail .BadName }
+    let lower = std.text.lower(name)
+    if ix.folders.any({ f => f.id != but && std.text.lower(f.name) == lower }) { fail .NameTaken }
+    name
+}
+
+priv fn need_folder(v: Vault, id: str) -> u64 fails { VaultError } {
+    let .Some(at) = v.index.folder_at(id) else { fail .Missing }
+    at
+}
+
+pub fn Vault.create_folder(mut v: Vault, raw: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { VaultError } {
+    let name = check_folder_name(v.index, raw, "")?
+    let id = new_id()?
+    let next = v.index.clone()
+    next.folders.push(Folder { id: id.clone(), name: move name, created: std.sys.Clock.wall().ns, hidden: false, lock: .None })
+    commit(mut v, move next)?
+    id
+}
+
+pub fn Vault.rename_folder(mut v: Vault, id: str, raw: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let at = need_folder(v, id)?
+    let name = check_folder_name(v.index, raw, id)?
+    let next = v.index.clone()
+    next.folders[at].name = move name
+    commit(mut v, move next)?
+}
+
+pub fn Vault.hide_folder(mut v: Vault, id: str, hidden: bool) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let at = need_folder(v, id)?
+    let next = v.index.clone()
+    next.folders[at].hidden = hidden
+    commit(mut v, move next)?
+}
+
+/// Deletes a folder. Its photos go to the trash; they aren't erased.
+pub fn Vault.delete_folder(mut v: Vault, id: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { VaultError } {
+    let at = need_folder(v, id)?
+    if v.is_locked(id) { fail .FolderLocked }
+    let now = std.num.max(std.sys.Clock.wall().ns, 1)
+    let next = v.index.clone()
+    let was_hidden = next.folders[at].hidden
+    for i in 0..next.photos.len() {
+        if next.photos[i].folder != id { continue }
+        let key = photo_key(v, v.index.photos[i])?
+        next.photos[i].key = to_hex(key)
+        next.photos[i].folder = ""
+        // A hidden folder's photos stay hidden without it.
+        if was_hidden { next.photos[i].hidden = true }
+        if next.photos[i].trashed == 0 { next.photos[i].trashed = now }
+    }
+    let _ = next.folders.remove(at) catch { _ => fail .Missing }
+    commit(mut v, move next)?
+    v.lock_folder(id)
+}
+
+/// Sets, changes or (with an empty `password`) removes a folder's password.
+pub fn Vault.set_folder_password(mut v: Vault, id: str, password: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let at = need_folder(v, id)?
+    if v.is_locked(id) { fail .FolderLocked }
+    let under: Option<Vec<u8>> = .None
+    let lock: Option<FolderLock> = .None
+    if password != "" {
+        let key = random_bytes(KEY_LEN)?
+        let salt = random_bytes(16)?
+        let outer = derive_key(password, salt, v.header.cost)?
+        lock = .Some(FolderLock { salt: to_hex(salt), wrapped: to_hex(seal(outer, "folder-key:$id", key)?) })
+        wipe(mut outer)
+        under = .Some(move key)
+    }
+    let next = v.index.clone()
+    for i in 0..next.photos.len() {
+        if next.photos[i].folder != id { continue }
+        let key = photo_key(v, v.index.photos[i])?
+        next.photos[i].key = stored_key(key, next.photos[i].id, under)?
+    }
+    next.folders[at].lock = move lock
+    commit(mut v, move next)?
+    v.lock_folder(id)
+    if move under is .Some(key) { v.open.push(OpenFolder { id: id.clone(), key: move key }) }
+}
+
+pub fn Vault.unlock_folder(mut v: Vault, id: str, password: str) fails { VaultError } {
+    let at = need_folder(v, id)?
+    if !v.is_locked(id) { return }
+    let lock = v.index.folders[at].lock.clone()
+    if lock is .Some(l) {
+        let outer = derive_key(password, from_hex(l.salt)?, v.header.cost)?
+        let key = unseal(outer, "folder-key:$id", from_hex(l.wrapped)?) catch { _ => fail .WrongPassword }
+        wipe(mut outer)
+        v.open.push(OpenFolder { id: id.clone(), key: move key })
+    }
+}
+
+/// Forgets a folder's key. Does nothing for a folder without a password.
+pub fn Vault.lock_folder(mut v: Vault, id: str) {
+    for f in mut v.open { if f.id == id { wipe(mut f.key) } }
+    v.open.retain { f => f.id != id }
+}
+
+// Photos
+
+pub fn Vault.import(mut v: Vault, path: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { VaultError } {
+    if folder != "" { let _ = need_folder(v, folder)? }
+    let under = folder_key(v, folder)?
+    let bytes = read_file(path)?
+    let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+    if v.index.photos.any({ p => p.digest == digest }) { fail .Duplicate }
+    let (w, h) = measure(bytes)?
+    let thumb = thumbnail(bytes)?
+    let id = new_id()?
+    let key = random_bytes(KEY_LEN)?
+    write_file(photo_path(v.dir, id), seal(key, "photo:$id", bytes)?)?
+    errdefer remove_quiet(photo_path(v.dir, id))
+    write_file(thumb_path(v.dir, id), seal(key, "thumb:$id", thumb)?)?
+    errdefer remove_quiet(thumb_path(v.dir, id))
+    let next = v.index.clone()
+    next.photos.push(Photo {
+        id: id.clone(), folder: folder.clone(), name: std.path.file_name(path) ?? "Photo"
+        bytes: bytes.len(), w, h, added: std.sys.Clock.wall().ns, digest: move digest
+        key: stored_key(key, id, under)?, favorite: false, hidden: false, trashed: 0
+    })
+    commit(mut v, move next)?
+    id
+}
+
+priv fn need_photo(v: Vault, id: str) -> u64 fails { VaultError } {
+    let .Some(at) = v.index.photo_at(id) else { fail .Missing }
+    at
+}
+
+pub fn Vault.read_photo(v: Vault, id: str) -> Vec<u8> needs { std.sys.Fs } fails { VaultError } {
+    let at = need_photo(v, id)?
+    unseal(photo_key(v, v.index.photos[at])?, "photo:$id", read_file(photo_path(v.dir, id))?)?
+}
+
+pub fn Vault.read_thumb(v: Vault, id: str) -> Vec<u8> needs { std.sys.Fs } fails { VaultError } {
+    let at = need_photo(v, id)?
+    unseal(photo_key(v, v.index.photos[at])?, "thumb:$id", read_file(thumb_path(v.dir, id))?)?
+}
+
+pub fn Vault.rename_photo(mut v: Vault, id: str, raw: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let at = need_photo(v, id)?
+    let .Some(name) = clean_name(raw) else { fail .BadName }
+    let next = v.index.clone()
+    next.photos[at].name = move name
+    commit(mut v, move next)?
+}
+
+@derive(Copy, Eq)
+pub enum Mark { Favorite, Unfavorite, Hide, Unhide, Trash, Restore }
+
+pub fn Vault.mark(mut v: Vault, ids: Vec<str>, mark: Mark) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { VaultError } {
+    let now = std.num.max(std.sys.Clock.wall().ns, 1)
+    let next = v.index.clone()
+    for p in mut next.photos {
+        if !ids.contains(p.id) { continue }
+        match mark {
+            .Favorite => p.favorite = true
+            .Unfavorite => p.favorite = false
+            .Hide => p.hidden = true
+            .Unhide => p.hidden = false
+            .Trash => p.trashed = now
+            .Restore => p.trashed = 0
+        }
+    }
+    commit(mut v, move next)?
+}
+
+/// Moves photos to `folder` (`""` for none). Both folders must be unlocked.
+pub fn Vault.move_photos(mut v: Vault, ids: Vec<str>, folder: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    if folder != "" { let _ = need_folder(v, folder)? }
+    let under = folder_key(v, folder)?
+    let next = v.index.clone()
+    for i in 0..next.photos.len() {
+        if !ids.contains(next.photos[i].id) { continue }
+        let key = photo_key(v, v.index.photos[i])?
+        next.photos[i].key = stored_key(key, next.photos[i].id, under)?
+        next.photos[i].folder = folder.clone()
+    }
+    commit(mut v, move next)?
+}
+
+/// Erases photos for good. Only photos already in the trash are touched.
+pub fn Vault.erase(mut v: Vault, ids: Vec<str>) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let gone = [p.id.clone() for p in v.index.photos if p.trashed > 0 && ids.contains(p.id)]
+    let next = v.index.clone()
+    next.photos.retain { p => !gone.contains(p.id) }
+    commit(mut v, move next)?
+    for id in gone {
+        remove_quiet(photo_path(v.dir, id))
+        remove_quiet(thumb_path(v.dir, id))
+    }
+}
+
+/// Characters Windows refuses in a file name become `_`.
+priv fn file_safe(name: str) -> str {
+    let out = name.clone()
+    for bad in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"] { out = out.replace(bad, "_") }
+    out
+}
+
+/// Writes a decrypted copy into `dir` without replacing anything there. Returns its path.
+pub fn Vault.export(v: Vault, id: str, dir: str) -> str needs { std.sys.Fs } fails { VaultError } {
+    let at = need_photo(v, id)?
+    let bytes = v.read_photo(id)?
+    let name = file_safe(v.index.photos[at].name)
+    let path = std.path.join(dir, name)
+    let n: u64 = 2
+    while std.sys.Fs.exists(path) catch { e => fail disk(e) } {
+        path = std.path.join(dir, "($n) $name")
+        n += 1
+    }
+    write_file(path, bytes)?
+    path
+}
+
+/// Settings are part of the sealed index.
+pub fn Vault.set_options(mut v: Vault, auto_lock: u64, private_screen: bool) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let next = v.index.clone()
+    next.auto_lock = auto_lock
+    next.private_screen = private_screen
+    commit(mut v, move next)?
+}

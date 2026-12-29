@@ -1,0 +1,122 @@
+/// What the vault stores, and which photos each view shows.
+namespace photo_vault
+
+/// A folder's own password: `wrapped` is the folder key, sealed under the password.
+@derive(Eq, std.Json)
+pub struct FolderLock {
+    pub salt: str
+    pub wrapped: str
+}
+
+@derive(Eq, std.Json)
+pub struct Folder {
+    pub id: str
+    pub name: str
+    pub created: i64
+    pub hidden: bool
+    pub lock: Option<FolderLock>
+}
+
+@derive(Eq, std.Json)
+pub struct Photo {
+    pub id: str
+    /// Empty when the photo isn't in a folder.
+    pub folder: str
+    pub name: str
+    pub bytes: u64
+    pub w: u32
+    pub h: u32
+    pub added: i64
+    /// SHA-256 of the original, to skip duplicates.
+    pub digest: str
+    /// Hex of the photo's key. In a folder with a password it's sealed under the folder key.
+    pub key: str
+    pub favorite: bool
+    pub hidden: bool
+    /// When it went to the trash, or 0.
+    pub trashed: i64
+}
+
+@derive(Eq, std.Json)
+pub struct Index {
+    pub version: u64
+    pub folders: Vec<Folder>
+    pub photos: Vec<Photo>
+    /// Minutes without use before the vault locks; 0 is never.
+    pub auto_lock: u64
+    pub private_screen: bool
+}
+
+pub fn Index.empty() -> Index {
+    Index { version: 1, folders: [], photos: [], auto_lock: 5, private_screen: true }
+}
+
+@derive(Eq)
+pub enum Place { All, Favorites, Unfiled, Hidden, Trash, Folder { id: str } }
+
+@derive(Copy, Eq)
+pub enum Sort { Newest, Oldest, Name, Largest }
+
+pub struct Filter {
+    pub place: Place
+    pub query: str
+    pub sort: Sort
+    /// Whether hidden photos and folders have been revealed this session.
+    pub reveal: bool
+}
+
+pub fn Index.folder_at(ix: Index, id: str) -> Option<u64> { ix.folders.find_index { f => f.id == id } }
+pub fn Index.photo_at(ix: Index, id: str) -> Option<u64> { ix.photos.find_index { p => p.id == id } }
+
+/// Trims a folder or photo name and refuses an empty or overlong one.
+pub fn clean_name(raw: str) -> Option<str> {
+    let name = raw.trim()
+    if name.is_empty() || name.len() > 120 { return .None }
+    .Some(name)
+}
+
+priv fn shows(ix: Index, p: Photo, f: Filter, open: Vec<str>) -> bool {
+    let folder_hidden = false
+    if ix.folder_at(p.folder) is .Some(at) {
+        if ix.folders[at].lock is .Some(_) && !open.contains(p.folder) { return false }
+        folder_hidden = ix.folders[at].hidden
+    }
+    let concealed = p.hidden || folder_hidden
+    if concealed && !f.reveal { return false }
+    if f.place is .Trash { return p.trashed > 0 }
+    if p.trashed > 0 { return false }
+    match f.place {
+        .All => !concealed
+        .Favorites => p.favorite && !concealed
+        .Unfiled => p.folder == "" && !concealed
+        .Hidden => p.hidden
+        .Folder { id } => p.folder == id
+        .Trash => false
+    }
+}
+
+/// Positions in `ix.photos` to show, in order. `open` lists the unlocked folders.
+pub fn Index.visible(ix: Index, f: Filter, open: Vec<str>) -> Vec<u64> {
+    let query = std.text.lower(f.query.trim())
+    let out: Vec<u64> = []
+    for i in 0..ix.photos.len() {
+        let p = ix.photos[i]
+        if !shows(ix, p, f, open) { continue }
+        if query != "" && !std.text.lower(p.name).contains(query) { continue }
+        out.push(i)
+    }
+    out.sort_by { a, b => match f.sort {
+        .Newest => ix.photos[b].added.cmp(ix.photos[a].added)
+        .Oldest => ix.photos[a].added.cmp(ix.photos[b].added)
+        .Name => std.text.cmp(std.text.lower(ix.photos[a].name), std.text.lower(ix.photos[b].name))
+        .Largest => ix.photos[b].bytes.cmp(ix.photos[a].bytes)
+    } }
+    out
+}
+
+pub fn size_label(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    if bytes < 1048576 { return "${bytes / 1024} KB" }
+    let tenths = bytes * 10 / 1048576
+    "${tenths / 10}.${tenths % 10} MB"
+}

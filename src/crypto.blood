@@ -1,0 +1,86 @@
+/// Keys and sealed bytes: Argon2id for passwords, AES-256-GCM for everything on disk.
+namespace photo_vault
+
+pub const KEY_LEN: u64 = 32
+priv const NONCE_LEN: u64 = 12
+priv const TAG_LEN: u64 = 16
+
+@derive(Eq, Show)
+pub enum VaultError {
+    WrongPassword
+    /// A file is missing bytes, was changed, or belongs to another vault.
+    Damaged
+    /// The system's random source failed.
+    NoRandom
+    Disk { detail: str }
+    FolderLocked
+    Missing
+    BadName
+    NameTaken
+    NotAPhoto
+    Duplicate
+}
+
+pub fn VaultError.message(e: VaultError) -> str {
+    match e {
+        .WrongPassword => "That password isn't right."
+        .Damaged => "This file is damaged or was changed outside Photo Vault."
+        .NoRandom => "Windows couldn't supply secure random numbers."
+        .Disk { detail } => "Couldn't read or write the vault: $detail"
+        .FolderLocked => "Unlock the folder first."
+        .Missing => "That item is no longer in the vault."
+        .BadName => "Enter a name of up to 120 characters."
+        .NameTaken => "A folder with that name already exists."
+        .NotAPhoto => "This file isn't a photo Photo Vault can read."
+        .Duplicate => "This photo is already in the vault."
+    }
+}
+
+/// Argon2id cost. It's stored with the vault so it can be raised later.
+@derive(Copy, Eq, std.Json)
+pub struct Cost {
+    pub mem_kib: u32
+    pub rounds: u32
+    pub lanes: u32
+}
+
+/// RFC 9106's second recommended setting: 64 MiB, 3 passes, 4 lanes.
+pub const STRONG: Cost = Cost { mem_kib: 65536, rounds: 3, lanes: 4 }
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { VaultError } {
+    let out = std.sys.Random.bytes(n) catch { _ => fail .NoRandom }
+    if out.len() != n { fail .NoRandom }
+    out
+}
+
+pub fn derive_key(password: str, salt: Vec<u8>, cost: Cost) -> Vec<u8> fails { VaultError } {
+    std.crypto.argon2id(std.bytes.of_str(password), salt, cost.mem_kib, cost.rounds, cost.lanes, KEY_LEN) catch { _ => fail .Damaged }
+}
+
+/// Encrypts `plain`. `label` names what this is, so one sealed file can't stand in for another.
+pub fn seal(key: Vec<u8>, label: str, plain: Vec<u8>) -> Vec<u8> needs { std.sys.Random } fails { VaultError } {
+    let nonce = random_bytes(NONCE_LEN)?
+    let body = std.bytes.Bytes.with_capacity(plain.len() + TAG_LEN)
+    std.crypto.aes_gcm_seal(key, nonce, std.bytes.of_str(label), plain, mut body) catch { _ => fail .Damaged }
+    let out = Vec.with_capacity<u8>(NONCE_LEN + body.len())
+    out.append_move(move nonce)
+    out.append_move(std.bytes.Bytes.into_vec(move body))
+    out
+}
+
+pub fn unseal(key: Vec<u8>, label: str, sealed: Vec<u8>) -> Vec<u8> fails { VaultError } {
+    if sealed.len() < NONCE_LEN + TAG_LEN { fail .Damaged }
+    let all = sealed.view_of()
+    let out = std.bytes.Bytes.with_capacity(sealed.len())
+    std.crypto.aes_gcm_open(key, all[0..NONCE_LEN], std.bytes.of_str(label), all[NONCE_LEN..sealed.len()], mut out) catch { _ => fail .Damaged }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn to_hex(bytes: Vec<u8>) -> str { std.enc.hex_str(bytes) }
+pub fn from_hex(text: str) -> Vec<u8> fails { VaultError } { std.enc.hex_decode_vec(text) catch { _ => fail .Damaged } }
+
+/// Overwrites key bytes before they're dropped.
+pub fn wipe(mut key: Vec<u8>) {
+    for i in 0..key.len() { key[i] = 0 }
+    key.clear()
+}

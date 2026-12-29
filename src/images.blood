@@ -1,0 +1,52 @@
+/// Decrypts and uploads the pictures the current view needs, and frees the rest.
+namespace photo_vault
+
+/// How many thumbnails to load between frames, so scrolling and typing stay smooth.
+priv const PER_TURN: u64 = 6
+
+pub fn sync_images(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let wanted = s.page_ids()
+    let changed = false
+    let i: u64 = 0
+    while i < s.thumbs.len() {
+        if wanted.contains(s.thumbs[i].id) {
+            i += 1
+            continue
+        }
+        w.release_image(s.thumbs[i].image)
+        let _ = s.thumbs.swap_remove(i) catch { _ => break }
+        changed = true
+    }
+    if s.full.id != s.viewing {
+        w.release_image(s.full.image)
+        s.full = FullImage {}
+        if s.viewing != "" {
+            s.full.id = s.viewing.clone()
+            if (try load_full(s)) is .Ok(pic) {
+                s.full.image = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64())
+                s.full.w = pic.w.to_f32()
+                s.full.h = pic.h.to_f32()
+            }
+        }
+        changed = true
+    }
+    let loaded: u64 = 0
+    for id in wanted {
+        if loaded == PER_TURN { break }
+        if s.thumbs.any({ x => x.id == id }) { continue }
+        let slot = ui.ImageId.none()
+        if (try load_thumb(s, id)) is .Ok(pic) { slot = w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()) }
+        s.thumbs.push(Thumb { id: id.clone(), image: slot })
+        loaded += 1
+        changed = true
+    }
+    changed
+}
+
+priv fn load_full(s: State) -> image.Image needs { std.sys.Fs } fails { VaultError } {
+    fitted(s.vault.read_photo(s.viewing)?, VIEW_SIDE)?
+}
+
+priv fn load_thumb(s: State, id: str) -> image.Image needs { std.sys.Fs } fails { VaultError } {
+    image.decode(s.vault.read_thumb(id)?, image.Caps.default()) catch { _ => fail .Damaged }
+}

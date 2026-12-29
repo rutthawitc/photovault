@@ -1,0 +1,187 @@
+namespace photo_vault
+
+/// Cheap Argon2 settings, so tests don't spend their time on it.
+pub const QUICK: Cost = Cost { mem_kib: 64, rounds: 1, lanes: 1 }
+
+priv fn sample(w: u32, h: u32, tint: u8) -> Vec<u8> fails { image.Error } {
+    let px: Vec<u8> = []
+    for y in 0..h { for x in 0..w { px.push((x * 255 / w).to_u8()); px.push((y * 255 / h).to_u8()); px.push(tint); px.push(255) } }
+    image.png_encode(image.Image { w, h, pixels: move px })?
+}
+
+test "sealed bytes open only with the same key and label" {
+    provide { std.sys.Random.Live } {
+        let key = random_bytes(32)?
+        let sealed = seal(key, "a", [1, 2, 3])?
+        assert unseal(key, "a", sealed)? == [1, 2, 3]
+        assert (try unseal(key, "b", sealed)) is .Err(_)
+        assert (try unseal(random_bytes(32)?, "a", sealed)) is .Err(_)
+        sealed[14] = if sealed[14] == 0 { 1 } else { 0 }
+        assert (try unseal(key, "a", sealed)) is .Err(_)
+        assert (try unseal(key, "a", [1, 2])) is .Err(_)
+    }
+}
+
+test "a vault opens again with its password and refuses another" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+        assert !vault_exists("/v")?
+        let v = Vault.create("/v", "correct horse", QUICK)?
+        let id = v.create_folder("  Trips ")?
+        assert vault_exists("/v")?
+        assert (try Vault.unlock("/v", "wrong")) is .Err(.WrongPassword)
+        let again = Vault.unlock("/v", "correct horse")?
+        assert again.index.folders.len() == 1 && again.index.folders[0].id == id && again.index.folders[0].name == "Trips"
+        assert (try Vault.create("/v", "x", QUICK)) is .Err(_)
+        assert (try again.change_password("nope", "new")) is .Err(.WrongPassword)
+        again.change_password("correct horse", "new")?
+        assert (try Vault.unlock("/v", "correct horse")) is .Err(.WrongPassword)
+        assert Vault.unlock("/v", "new")?.index.folders.len() == 1
+    }
+}
+
+test "folders can be created, renamed, hidden and deleted" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+        let v = Vault.create("/v", "pw", QUICK)?
+        let a = v.create_folder("One")?
+        let b = v.create_folder("Two")?
+        assert (try v.create_folder("one")) is .Err(.NameTaken)
+        assert (try v.create_folder("   ")) is .Err(.BadName)
+        assert (try v.rename_folder(b, "ONE")) is .Err(.NameTaken)
+        v.rename_folder(a, "ONE")?
+        v.hide_folder(a, true)?
+        let again = Vault.unlock("/v", "pw")?
+        assert again.index.folders[0].name == "ONE" && again.index.folders[0].hidden
+        again.hide_folder(a, false)?
+        assert !again.index.folders[0].hidden
+        again.delete_folder(b)?
+        assert again.index.folders.len() == 1
+        assert (try again.delete_folder(b)) is .Err(.Missing)
+    }
+}
+
+test "photos survive import, folder passwords, moves, trash and export" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let png = sample(40, 20, 7)?
+        std.sys.Fs.make_dir_all("/in")?
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.Fs.write("/in/a.png", png)?
+        std.sys.Fs.write("/in/notes.txt", b"not a photo")?
+        let v = Vault.create("/v", "pw", QUICK)?
+        let f = v.create_folder("Private")?
+        let id = v.import("/in/a.png", f)?
+        assert (try v.import("/in/a.png", "")) is .Err(.Duplicate)
+        assert (try v.import("/in/notes.txt", "")) is .Err(.NotAPhoto)
+        assert v.index.photos[0].w == 40 && v.index.photos[0].h == 20 && v.index.photos[0].name == "a.png"
+        assert std.sys.Fs.read("/v/photos/$id.bin")? != png
+        assert v.read_photo(id)? == png
+        assert image.decode(v.read_thumb(id)?, image.Caps.default())?.w == THUMB_SIDE
+
+        v.set_folder_password(f, "folder pw")?
+        assert v.read_photo(id)? == png
+        v.lock_folder(f)
+        assert v.is_locked(f)
+        assert (try v.read_photo(id)) is .Err(.FolderLocked)
+        assert (try v.move_photos([id.clone()], "")) is .Err(.FolderLocked)
+        assert (try v.delete_folder(f)) is .Err(.FolderLocked)
+        assert (try v.unlock_folder(f, "pw")) is .Err(.WrongPassword)
+        // Locked again after reopening, and the stored key alone can't open the photo.
+        let w = Vault.unlock("/v", "pw")?
+        assert w.is_locked(f)
+        assert (try unseal(from_hex(w.index.photos[0].key)?, "photo:$id", std.sys.Fs.read("/v/photos/$id.bin")?)) is .Err(_)
+        w.unlock_folder(f, "folder pw")?
+        assert w.read_photo(id)? == png
+
+        w.move_photos([id.clone()], "")?
+        w.lock_folder(f)
+        assert w.read_photo(id)? == png
+        w.unlock_folder(f, "folder pw")?
+        w.move_photos([id.clone()], f)?
+        w.delete_folder(f)?
+        assert w.index.photos[0].trashed > 0 && w.index.photos[0].folder == ""
+        assert w.read_photo(id)? == png
+        w.mark([id.clone()], .Restore)?
+        w.erase([id.clone()])?
+        assert w.index.photos.len() == 1
+
+        let first = w.export(id, "/out")?
+        let second = w.export(id, "/out")?
+        assert first != second && std.sys.Fs.read(first)? == png && std.sys.Fs.read(second)? == png
+
+        w.mark([id.clone()], .Trash)?
+        w.erase([id.clone()])?
+        assert w.index.photos.is_empty() && !std.sys.Fs.exists("/v/photos/$id.bin")?
+    }
+}
+
+test "removing a folder password keeps its photos readable" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test } {
+        let png = sample(8, 8, 1)?
+        std.sys.Fs.write("/a.png", png)?
+        let v = Vault.create("/v", "pw", QUICK)?
+        let f = v.create_folder("F")?
+        v.set_folder_password(f, "x")?
+        let id = v.import("/a.png", f)?
+        v.set_folder_password(f, "y")?
+        assert v.read_photo(id)? == png
+        v.set_folder_password(f, "")?
+        let w = Vault.unlock("/v", "pw")?
+        assert !w.is_locked(f) && w.read_photo(id)? == png
+    }
+}
+
+priv fn photo(id: str, folder: str, name: str, added: i64) -> Photo {
+    Photo { id: id.clone(), folder: folder.clone(), name: name.clone(), bytes: 1, w: 1, h: 1, added, digest: "", key: "", favorite: false, hidden: false, trashed: 0 }
+}
+
+priv fn names(ix: Index, f: Filter, open: Vec<str>) -> str {
+    std.text.join([ix.photos[i].id.clone() for i in ix.visible(f, open)], ",")
+}
+
+test "views leave out hidden, trashed and locked photos" {
+    let ix = Index.empty()
+    ix.folders.push(Folder { id: "h", name: "H", created: 0, hidden: true, lock: .None })
+    ix.folders.push(Folder { id: "l", name: "L", created: 0, hidden: false, lock: .Some(FolderLock { salt: "", wrapped: "" }) })
+    ix.photos.push(photo("a", "", "Beach.jpg", 1))
+    ix.photos.push(photo("b", "h", "secret beach.jpg", 2))
+    ix.photos.push(photo("c", "l", "locked.jpg", 3))
+    ix.photos.push(photo("d", "", "attic.jpg", 4))
+    ix.photos.push(photo("e", "", "gone.jpg", 5))
+    ix.photos[3].hidden = true
+    ix.photos[4].trashed = 9
+    let base = Filter { place: .All, query: "", sort: .Newest, reveal: false }
+    assert names(ix, base, []) == "a"
+    assert names(ix, base, ["l"]) == "c,a"
+    assert names(ix, Filter { place: .Hidden, query: "", sort: .Newest, reveal: false }, []) == ""
+    assert names(ix, Filter { place: .Hidden, query: "", sort: .Newest, reveal: true }, []) == "d"
+    assert names(ix, Filter { place: .Folder { id: "h" }, query: "", sort: .Newest, reveal: false }, []) == ""
+    assert names(ix, Filter { place: .Folder { id: "h" }, query: "BEACH", sort: .Newest, reveal: true }, []) == "b"
+    assert names(ix, Filter { place: .Folder { id: "l" }, query: "", sort: .Newest, reveal: true }, []) == ""
+    assert names(ix, Filter { place: .Trash, query: "", sort: .Newest, reveal: false }, []) == "e"
+}
+
+test "EXIF orientation is found and applied" {
+    let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+    assert orientation(jpeg) == 6
+    assert orientation([0xff, 0xd8, 0xff]) == 1
+    // Two pixels side by side, A then B, turned clockwise: A on top.
+    let turned = oriented(image.Image { w: 2, h: 1, pixels: [1, 1, 1, 1, 2, 2, 2, 2] }, 6)
+    assert turned.w == 1 && turned.h == 2 && turned.pixels == [1, 1, 1, 1, 2, 2, 2, 2]
+    let left = oriented(image.Image { w: 2, h: 1, pixels: [1, 1, 1, 1, 2, 2, 2, 2] }, 8)
+    assert left.w == 1 && left.pixels == [2, 2, 2, 2, 1, 1, 1, 1]
+}
+
+priv fn sel(a: u64, b: u64) -> ui.doc.Selection { ui.doc.Selection { anchor: a, caret: b } }
+
+test "a password field keeps the text and shows bullets" {
+    let s = Secret {}
+    s.apply(ui.FieldChange { operation: .Type, selection: sel(0, 0), text: "aé" })
+    s.apply(ui.FieldChange { operation: .Paste, selection: sel(6, 6), text: "x\ny" })
+    assert s.text == "aéxy" && s.shown.value == "••••"
+    s.apply(ui.FieldChange { operation: .Backspace, selection: sel(6, 6) })
+    assert s.text == "axy" && s.shown.value == "•••" && s.shown.selection.caret == 3
+    s.apply(ui.FieldChange { operation: .Type, selection: sel(0, 9), text: "z" })
+    assert s.text == "z"
+    s.clear()
+    assert s.text == "" && s.shown.value == ""
+}

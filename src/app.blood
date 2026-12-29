@@ -1,0 +1,493 @@
+/// App state and what each message does to it.
+namespace photo_vault
+
+@derive(Copy, Eq)
+pub enum Screen { Setup, Locked, Open }
+
+@derive(Eq)
+pub enum Dialog {
+    None
+    NewFolder
+    RenameFolder { id: str }
+    DeleteFolder { id: str }
+    SetFolderPassword { id: str }
+    UnlockFolder { id: str }
+    RenamePhoto { id: str }
+    MoveTo
+    Erase
+    ChangePassword
+    Reveal
+    Settings
+}
+
+pub enum Msg {
+    EditPassword { change: ui.FieldChange }
+    EditRepeat { change: ui.FieldChange }
+    EditCurrent { change: ui.FieldChange }
+    EditName { text: str }
+    EditQuery { text: str }
+    Submit
+    Escape
+    Show { dialog: Dialog }
+    Go { place: Place }
+    Lock
+    LockFolder { id: str }
+    HideFolder { id: str, hidden: bool }
+    Conceal
+    Import
+    ImportNext
+    Tap { id: str }
+    Pick { id: str }
+    PickAll
+    PickNone
+    Apply { mark: Mark }
+    MoveInto { folder: str }
+    Export
+    Step { back: bool }
+    Slideshow
+    SlideTick
+    SortBy { sort: Sort }
+    Page { back: bool }
+    AutoLock { minutes: u64 }
+    PrivateScreen
+    WindowChanged
+    /// Sent once a dialog or the lock screen has been drawn, when its field can take the keyboard.
+    FocusField
+    IdleTick
+    ClearNote { n: u64 }
+}
+
+pub struct Thumb {
+    pub id: str
+    /// None when the file couldn't be read, so it isn't tried again.
+    pub image: ui.ImageId
+}
+
+pub struct FullImage {
+    pub id: str = ""
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub struct Import {
+    pub waiting: Vec<str> = []
+    pub folder: str = ""
+    pub added: u64 = 0
+    pub skipped: u64 = 0
+    pub failed: u64 = 0
+    pub total: u64 = 0
+}
+
+pub struct State {
+    pub screen: Screen
+    pub vault: Vault
+    pub cost: Cost
+    pub dialog: Dialog = .None
+    pub filter: Filter
+    pub page: u64 = 0
+    /// Positions in the index the current view shows.
+    pub order: Vec<u64> = []
+    pub picked: Vec<str> = []
+    /// The photo open full size, or "".
+    pub viewing: str = ""
+    pub slideshow: bool = false
+    pub password: Secret = Secret {}
+    pub repeat: Secret = Secret {}
+    pub current: Secret = Secret {}
+    pub name: str = ""
+    pub error: str = ""
+    pub note: str = ""
+    pub note_n: u64 = 0
+    pub import: Import = Import {}
+    pub fails: u64 = 0
+    pub retry_at: u64 = 0
+    pub used_at: u64 = 0
+    pub thumbs: Vec<Thumb> = []
+    pub full: FullImage = FullImage {}
+}
+
+/// Thumbnails per page. The window holds at most 256 images.
+pub const PAGE: u64 = 60
+pub const MIN_PASSWORD: u64 = 8
+priv const TRIES: u64 = 5
+priv const WAIT_NS: u64 = 30000000000
+
+pub fn State.new(dir: str, exists: bool, cost: Cost) -> State {
+    State {
+        screen: if exists { .Locked } else { .Setup }
+        vault: Vault.closed(dir)
+        cost
+        filter: Filter { place: .All, query: "", sort: .Newest, reveal: false }
+    }
+}
+
+pub fn State.page_ids(s: State) -> Vec<str> {
+    if !(s.screen is .Open) { return [] }
+    let from = std.num.min(s.page * PAGE, s.order.len())
+    let to = std.num.min(from + PAGE, s.order.len())
+    [s.vault.index.photos[s.order[i]].id.clone() for i in from..to]
+}
+
+/// The photos an action applies to: the open one, else the picked ones.
+pub fn State.targets(s: State) -> Vec<str> {
+    if s.viewing != "" { [s.viewing.clone()] } else { s.picked.clone() }
+}
+
+priv fn refresh(mut s: State) {
+    if !(s.screen is .Open) {
+        s.order = []
+        return
+    }
+    // Leave a folder that was deleted, or hidden while hidden things are covered.
+    if s.filter.place is .Folder { id } {
+        let stay = match s.vault.index.folder_at(id) {
+            .Some(at) => s.filter.reveal || !s.vault.index.folders[at].hidden
+            .None => false
+        }
+        if !stay { s.filter.place = .All }
+    }
+    if s.filter.place is .Hidden && !s.filter.reveal { s.filter.place = .All }
+    s.order = s.vault.index.visible(s.filter, s.vault.open_ids())
+    let shown = [s.vault.index.photos[i].id.clone() for i in s.order]
+    s.picked.retain { id => shown.contains(id) }
+    if s.viewing != "" && !shown.contains(s.viewing) { close_viewer(mut s) }
+    let pages = (s.order.len() + PAGE - 1) / PAGE
+    if s.page >= pages { s.page = if pages == 0 { 0 } else { pages - 1 } }
+}
+
+priv fn close_viewer(mut s: State) {
+    s.viewing = ""
+    s.slideshow = false
+}
+
+priv fn clear_fields(mut s: State) {
+    s.password.clear()
+    s.repeat.clear()
+    s.current.clear()
+    s.name = ""
+    s.error = ""
+}
+
+priv fn lock(mut s: State) {
+    s.vault.close()
+    clear_fields(mut s)
+    s.screen = .Locked
+    s.dialog = .None
+    s.filter = Filter { place: .All, query: "", sort: s.filter.sort, reveal: false }
+    s.picked = []
+    s.import = Import {}
+    s.page = 0
+    close_viewer(mut s)
+}
+
+priv fn say(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
+    s.note = text.clone()
+    s.note_n += 1
+    cmds.after(std.time.seconds(5), .ClearNote { n: s.note_n })
+}
+
+/// Reports a failed action in the open dialog, or as a note.
+priv fn report(mut s: State, r: Result<(), VaultError>, mut cmds: ui.Cmds<Msg>) -> bool {
+    match r {
+        .Ok(_) => true
+        .Err(e) => {
+            if s.dialog is .None && s.screen is .Open { say(mut s, e.message(), mut cmds) } else { s.error = e.message() }
+            false
+        }
+    }
+}
+
+priv fn close_dialog(mut s: State) {
+    s.dialog = .None
+    clear_fields(mut s)
+}
+
+pub fn panel(field: str) -> ui.Id { ui.key("root").child("dialog").child("center").child("middle").child("panel").child(field) }
+pub fn gate(field: str) -> ui.Id { ui.key("root").child("gate").child("card").child(field) }
+
+/// Which field should take the keyboard when a dialog opens.
+priv fn first_field(d: Dialog) -> str {
+    match d {
+        .NewFolder | .RenameFolder { .. } | .RenamePhoto { .. } => "name"
+        .SetFolderPassword { .. } | .UnlockFolder { .. } | .Reveal => "password"
+        .ChangePassword => "current"
+        _ => ""
+    }
+}
+
+priv fn focus_soon(mut cmds: ui.Cmds<Msg>) { cmds.after(std.time.millis(20), .FocusField) }
+
+priv fn show(mut s: State, move d: Dialog, mut cmds: ui.Cmds<Msg>) {
+    clear_fields(mut s)
+    match d {
+        .RenameFolder { id } => if s.vault.index.folder_at(id) is .Some(at) { s.name = s.vault.index.folders[at].name.clone() }
+        .RenamePhoto { id } => if s.vault.index.photo_at(id) is .Some(at) { s.name = s.vault.index.photos[at].name.clone() }
+        _ => {}
+    }
+    let field = first_field(d)
+    s.dialog = move d
+    if field != "" { focus_soon(mut cmds) }
+}
+
+/// Checks a new password and its repeat; sets the error when they won't do.
+priv fn new_password_ok(mut s: State) -> bool {
+    s.error = if s.password.text.len() < MIN_PASSWORD { "Use at least $MIN_PASSWORD characters." }
+        else if s.password.text != s.repeat.text { "The passwords don't match." }
+        else { "" }
+    s.error == ""
+}
+
+/// Runs a password check, and makes guessing wait after several misses.
+priv fn too_many_tries(mut s: State) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < s.retry_at {
+        s.error = "Too many tries. Wait ${(s.retry_at - now) / 1000000000 + 1} seconds."
+        return true
+    }
+    false
+}
+
+priv fn tried(mut s: State, ok: bool) needs { std.sys.Clock } {
+    if ok {
+        s.fails = 0
+        return
+    }
+    s.password.clear()
+    s.current.clear()
+    s.fails += 1
+    if s.fails >= TRIES { s.retry_at = std.sys.Clock.now() + WAIT_NS }
+}
+
+priv fn enter(mut s: State, move v: Vault) {
+    s.vault = move v
+    s.screen = .Open
+    clear_fields(mut s)
+}
+
+priv fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match s.screen {
+        .Setup => {
+            if !new_password_ok(mut s) { return }
+            match try Vault.create(s.vault.dir, s.password.text, s.cost) {
+                .Ok(v) => enter(mut s, v)
+                .Err(e) => s.error = e.message()
+            }
+            return
+        }
+        .Locked => {
+            if too_many_tries(mut s) { return }
+            match try Vault.unlock(s.vault.dir, s.password.text) {
+                .Ok(v) => { tried(mut s, true); enter(mut s, v) }
+                .Err(e) => { tried(mut s, !(e is .WrongPassword)); s.error = e.message() }
+            }
+            return
+        }
+        .Open => {}
+    }
+    let name = s.name.clone()
+    let done = match s.dialog.clone() {
+        .NewFolder => {
+            let made = try s.vault.create_folder(name)
+            match made {
+                .Ok(id) => { s.filter.place = .Folder { id: id.clone() }; true }
+                .Err(e) => { s.error = e.message(); false }
+            }
+        }
+        .RenameFolder { id } => { let r = try s.vault.rename_folder(id, name); report(mut s, r, mut cmds) }
+        .DeleteFolder { id } => { let r = try s.vault.delete_folder(id); report(mut s, r, mut cmds) }
+        .SetFolderPassword { id } => {
+            // Both fields empty takes an existing password off.
+            let removing = s.password.text == "" && s.repeat.text == "" && has_password(s, id)
+            if !removing && !new_password_ok(mut s) { return }
+            let secret = s.password.text.clone()
+            let r = try s.vault.set_folder_password(id, secret)
+            report(mut s, r, mut cmds)
+        }
+        .UnlockFolder { id } => {
+            if too_many_tries(mut s) { return }
+            let secret = s.password.text.clone()
+            let r = try s.vault.unlock_folder(id, secret)
+            tried(mut s, !(r is .Err(.WrongPassword)))
+            let ok = report(mut s, r, mut cmds)
+            if ok { s.filter.place = .Folder { id: id.clone() } }
+            ok
+        }
+        .Reveal => {
+            if too_many_tries(mut s) { return }
+            let r = try s.vault.check_password(s.password.text)
+            tried(mut s, r is .Ok(_))
+            let ok = report(mut s, r, mut cmds)
+            if ok { s.filter.reveal = true; s.filter.place = .Hidden }
+            ok
+        }
+        .RenamePhoto { id } => { let r = try s.vault.rename_photo(id, name); report(mut s, r, mut cmds) }
+        .Erase => {
+            let ids = if s.targets().is_empty() { [s.vault.index.photos[i].id.clone() for i in s.order] } else { s.targets() }
+            let r = try s.vault.erase(ids)
+            report(mut s, r, mut cmds)
+        }
+        .ChangePassword => {
+            if too_many_tries(mut s) || !new_password_ok(mut s) { return }
+            let old = s.current.text.clone()
+            let new = s.password.text.clone()
+            let r = try s.vault.change_password(old, new)
+            tried(mut s, !(r is .Err(.WrongPassword)))
+            let ok = report(mut s, r, mut cmds)
+            if ok { say(mut s, "Password changed.", mut cmds) }
+            ok
+        }
+        .MoveTo | .Settings | .None => true
+    }
+    if done { close_dialog(mut s) }
+}
+
+pub fn has_password(s: State, folder: str) -> bool {
+    if s.vault.index.folder_at(folder) is .Some(at) { s.vault.index.folders[at].lock is .Some(_) } else { false }
+}
+
+priv fn step(mut s: State, back: bool) {
+    let n = s.order.len()
+    if n == 0 || s.viewing == "" { return }
+    for i in 0..n {
+        if s.vault.index.photos[s.order[i]].id == s.viewing {
+            let to = if back { (i + n - 1) % n } else { (i + 1) % n }
+            s.viewing = s.vault.index.photos[s.order[to]].id.clone()
+            s.page = to / PAGE
+            return
+        }
+    }
+}
+
+priv fn import_next(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let path = s.import.waiting.remove(0) catch { _ => return }
+    let folder = s.import.folder.clone()
+    match try s.vault.import(path, folder) {
+        .Ok(_) => s.import.added += 1
+        .Err(.Duplicate) => s.import.skipped += 1
+        .Err(_) => s.import.failed += 1
+    }
+    if !s.import.waiting.is_empty() {
+        cmds.after(std.time.millis(1), .ImportNext)
+        return
+    }
+    let text = "Imported ${s.import.added}"
+    if s.import.skipped > 0 { text.push(", skipped ${s.import.skipped} already here") }
+    if s.import.failed > 0 { text.push(", couldn't read ${s.import.failed}") }
+    text.push(". The originals are still where they were.")
+    s.import = Import {}
+    say(mut s, text, mut cmds)
+}
+
+priv fn export(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Picker } {
+    let ids = s.targets()
+    if ids.is_empty() { return }
+    let .Some(dir) = Picker.folder() else { return }
+    let saved: u64 = 0
+    for id in ids {
+        match try s.vault.export(id, dir) {
+            .Ok(_) => saved += 1
+            .Err(e) => { say(mut s, "Exported $saved of ${ids.len()}. ${e.message()}", mut cmds); return }
+        }
+    }
+    s.picked = []
+    say(mut s, "Exported $saved to $dir. These copies aren't encrypted.", mut cmds)
+}
+
+/// True for messages the app sends itself, which don't count as someone using it.
+priv fn automatic(m: Msg) -> bool {
+    m is .IdleTick | .ImportNext | .SlideTick | .WindowChanged | .FocusField | .ClearNote { .. }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    let now = std.sys.Clock.now()
+    if !automatic(msg) || s.slideshow || !s.import.waiting.is_empty() { s.used_at = now }
+    match move msg {
+        .EditPassword { change } => s.password.apply(change)
+        .EditRepeat { change } => s.repeat.apply(change)
+        .EditCurrent { change } => s.current.apply(change)
+        .EditName { text } => s.name = move text
+        .EditQuery { text } => { s.filter.query = move text; s.page = 0 }
+        .Submit => submit(mut s, mut cmds)
+        .Escape => {
+            if !(s.dialog is .None) { close_dialog(mut s) }
+            else if s.viewing != "" { close_viewer(mut s) }
+            else { s.picked = [] }
+        }
+        .Show { dialog } => show(mut s, move dialog, mut cmds)
+        .Go { place } => {
+            let locked = if place is .Folder { id } { s.vault.is_locked(id) } else { false }
+            if locked {
+                if place is .Folder { id } { show(mut s, .UnlockFolder { id: id.clone() }, mut cmds) }
+            } else if place is .Hidden && !s.filter.reveal {
+                show(mut s, .Reveal, mut cmds)
+            } else {
+                s.filter.place = move place
+                s.page = 0
+                s.picked = []
+            }
+        }
+        .Lock => { lock(mut s); focus_soon(mut cmds) }
+        .LockFolder { id } => {
+            s.vault.lock_folder(id)
+            s.filter.place = .All
+        }
+        .HideFolder { id, hidden } => { let r = try s.vault.hide_folder(id, hidden); let _ = report(mut s, r, mut cmds) }
+        .Conceal => s.filter.reveal = false
+        .Import => {
+            if !s.import.waiting.is_empty() { return }
+            let paths = Picker.photos()
+            if paths.is_empty() { return }
+            let folder = if s.filter.place is .Folder { id } { id.clone() } else { "" }
+            s.import = Import { total: paths.len(), waiting: move paths, folder: move folder }
+            cmds.send(.ImportNext)
+        }
+        .ImportNext => import_next(mut s, mut cmds)
+        .Tap { id } => {
+            if s.picked.is_empty() { s.viewing = move id }
+            else if s.picked.contains(id) { s.picked.retain { p => p != id } }
+            else { s.picked.push(move id) }
+        }
+        .Pick { id } => if s.picked.contains(id) { s.picked.retain { p => p != id } } else { s.picked.push(move id) }
+        .PickAll => s.picked = [s.vault.index.photos[i].id.clone() for i in s.order]
+        .PickNone => s.picked = []
+        .Apply { mark } => {
+            let ids = s.targets()
+            if !ids.is_empty() {
+                // Keep the viewer going when the open photo leaves this view.
+                let was = s.viewing.clone()
+                if was != "" && !(mark is .Favorite | .Unfavorite) && s.order.len() > 1 { step(mut s, false) }
+                let r = try s.vault.mark(ids, mark)
+                if report(mut s, r, mut cmds) {
+                    s.picked = []
+                    if mark is .Trash { say(mut s, "Moved to Trash.", mut cmds) }
+                    if mark is .Hide { say(mut s, "Hidden. Open Hidden and enter your password to see it.", mut cmds) }
+                } else { s.viewing = move was }
+            }
+        }
+        .MoveInto { folder } => {
+            let ids = s.targets()
+            let r = try s.vault.move_photos(ids, folder)
+            if report(mut s, r, mut cmds) { s.picked = []; close_dialog(mut s) }
+        }
+        .Export => export(mut s, mut cmds)
+        .Step { back } => step(mut s, back)
+        .Slideshow => s.slideshow = !s.slideshow && s.viewing != ""
+        .SlideTick => if s.slideshow { step(mut s, false) }
+        .SortBy { sort } => s.filter.sort = sort
+        .Page { back } => if back { if s.page > 0 { s.page -= 1 } } else { s.page += 1 }
+        .AutoLock { minutes } => { let r = try s.vault.set_options(minutes, s.vault.index.private_screen); let _ = report(mut s, r, mut cmds) }
+        .PrivateScreen => { let r = try s.vault.set_options(s.vault.index.auto_lock, !s.vault.index.private_screen); let _ = report(mut s, r, mut cmds) }
+        .WindowChanged => if !(s.screen is .Open) && s.password.text == "" && s.repeat.text == "" { focus_soon(mut cmds) }
+        .FocusField => {
+            let field = first_field(s.dialog)
+            if !(s.screen is .Open) { cmds.focus(gate("password")) } else if field != "" { cmds.focus(panel(field)) }
+        }
+        .IdleTick => {
+            let limit = s.vault.index.auto_lock * 60000000000
+            if s.screen is .Open && limit > 0 && now > s.used_at && now - s.used_at > limit { lock(mut s); focus_soon(mut cmds) }
+        }
+        .ClearNote { n } => if n == s.note_n { s.note = "" }
+    }
+    refresh(mut s)
+}

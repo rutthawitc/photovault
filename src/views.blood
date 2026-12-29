@@ -1,0 +1,525 @@
+/// Everything the window draws.
+namespace photo_vault
+
+priv const SIDEBAR_W: f32 = 236.0
+priv const GAP: f32 = 12.0
+priv const TILE_MIN: f32 = 156.0
+
+@derive(Copy, Eq)
+priv enum Tone { Plain, Primary, Danger, Quiet, On }
+
+priv fn ink() -> ui.Theme { ui.Theme.dark() }
+priv fn danger() -> ui.Color { ui.Color.from_rgb(0xfb9890, 1.0) }
+priv fn white() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0) }
+
+priv fn words<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// One line that shortens to fit the space left in its row.
+priv fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+    v.text_box(key, text, .Fill, .Fixed { pt: size * 1.5 }, st)
+}
+
+priv fn glyph<Msg>(mut v: ui.View<Msg>, key: str, icon: str, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(size, ICON_FACE, .Center), color: .Some(color) })
+    v.text(key, icon, st)
+    v.decorative()
+}
+
+/// A button with an optional icon. An empty `label` needs `hint` for screen readers.
+priv fn button<Msg>(mut v: ui.View<Msg>, key: str, icon: str, label: str, hint: str, tone: Tone, move msg: Msg) {
+    let t = ink()
+    let (bg, fg) = match tone {
+        .Plain => (t.border, t.text)
+        .Primary => (t.accent, white())
+        .Danger => (ui.Color.over_srgb(t.surface, danger(), 0.16), danger())
+        .Quiet => (ui.Color.clear(), t.muted)
+        .On => (ui.Color.over_srgb(t.surface, t.accent, 0.35), t.text)
+    }
+    let base = if tone is .Quiet { t.surface } else { bg }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(base, white(), 0.08)), pressed_bg: .Some(ui.Color.over_srgb(base, white(), 0.15))
+        radius: 6.0, pad: ui.Insets.xy(if label == "" { 9.0 } else { 12.0 }, 0.0), focus_for: id
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(if hint == "" { label } else { hint })
+        if icon != "" { glyph(mut v, "icon", icon, 14.0, fg) }
+        if label != "" {
+            words(mut v, "label", label, 13.0, ui.FACE_MEDIUM, fg)
+            v.decorative()
+        }
+    }
+}
+
+/// `empty` fields show their hint, which is dimmer than typed text.
+priv fn field_style<Msg>(mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
+    let t = ink()
+    let id = v.scope_id().child(key)
+    v.style(ui.Style { bg: .Some(t.bg), color: .Some(if empty { t.muted } else { t.text }), caret_ink: .Some(t.text), border_w: 1.0, border: .Some(t.subtle.with_alpha(0.5)), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0), focus_for: id })
+}
+
+priv fn secret_field(mut v: ui.View<Msg>, key: str, hint: str, s: Secret, send: |move ui.FieldChange| -> Msg) {
+    let st = field_style(mut v, key, s.text == "")
+    v.text_field(key, hint, s.shown, ui.FieldSpec { style: st }) { move c => send(move c) }
+    v.on_key(.Enter, ui.Mods {}, .Submit)
+}
+
+priv fn problem(mut v: ui.View<Msg>, text: str) {
+    if text != "" { words(mut v, "error", text, 13.0, ui.FACE_REGULAR, danger()) }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ink()
+    let st = v.style(ui.Style { bg: .Some(t.bg) })
+    v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        match s.screen {
+            .Setup => draw_gate(s, mut v, true)
+            .Locked => draw_gate(s, mut v, false)
+            .Open => {
+                v.row("body", ui.Box { h: .Fill }) { mut v =>
+                    draw_sidebar(s, mut v)
+                    draw_library(s, mut v)
+                }
+                if s.viewing != "" { draw_viewer(s, mut v) }
+                draw_dialog(s, mut v)
+                draw_note(s, mut v)
+            }
+        }
+    }
+}
+
+// Password screen
+
+priv fn draw_gate(s: State, mut v: ui.View<Msg>, setup: bool) {
+    let t = ink()
+    v.col("gate", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: 340.0 }, gap: 14.0 }) { mut v =>
+            glyph(mut v, "mark", ICON_LOCK, 30.0, t.accent)
+            words(mut v, "title", if setup { "Create your vault" } else { "Photo Vault is locked" }, 22.0, ui.FACE_SEMIBOLD, t.text)
+            v.describe_heading()
+            if setup {
+                words(mut v, "about", "Photos are encrypted with this password.\nIt can't be recovered if you forget it.", 13.0, ui.FACE_REGULAR, t.muted)
+            }
+            secret_field(mut v, "password", "Password", s.password) { move c => .EditPassword { change: move c } }
+            if setup { secret_field(mut v, "repeat", "Repeat password", s.repeat) { move c => .EditRepeat { change: move c } } }
+            problem(mut v, s.error)
+            button(mut v, "go", "", if setup { "Create vault" } else { "Unlock" }, "", .Primary, .Submit)
+        }
+    }
+}
+
+// Sidebar
+
+priv fn nav(mut v: ui.View<Msg>, key: str, icon: str, label: str, count: str, badge: str, selected: bool, move msg: Msg) {
+    let t = ink()
+    let id = v.scope_id().child(key)
+    let bg = if selected { t.border } else { ui.Color.clear() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(t.surface, white(), 0.07)), pressed_bg: .Some(ui.Color.over_srgb(t.surface, white(), 0.12))
+        radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), focus_for: id
+    })
+    v.row(key, ui.Box { style: st, h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        glyph(mut v, "icon", icon, 15.0, if selected { t.accent } else { t.muted })
+        line(mut v, "label", label, 13.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, t.text)
+        if badge != "" { glyph(mut v, "badge", badge, 12.0, t.subtle) }
+        if count != "" { words(mut v, "count", count, 12.0, ui.FACE_REGULAR, t.subtle) }
+    }
+}
+
+priv fn count_of(s: State, place: Place) -> str {
+    let n = s.vault.index.visible(Filter { place: place.clone(), query: "", sort: .Newest, reveal: s.filter.reveal }, s.vault.open_ids()).len()
+    if n == 0 { "" } else { "$n" }
+}
+
+priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
+    let t = ink()
+    let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0) })
+    v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 2.0 }) { mut v =>
+        let at = s.filter.place.clone()
+        nav(mut v, "all", ICON_PHOTOS, "All photos", count_of(s, .All), "", at is .All, .Go { place: .All })
+        nav(mut v, "favorites", ICON_STAR, "Favorites", count_of(s, .Favorites), "", at is .Favorites, .Go { place: .Favorites })
+        nav(mut v, "unfiled", ICON_INBOX, "Not in a folder", count_of(s, .Unfiled), "", at is .Unfiled, .Go { place: .Unfiled })
+        nav(mut v, "hidden", ICON_HIDE, "Hidden", if s.filter.reveal { count_of(s, .Hidden) } else { "" }, if s.filter.reveal { "" } else { ICON_LOCK }, at is .Hidden, .Go { place: .Hidden })
+        nav(mut v, "trash", ICON_TRASH, "Trash", count_of(s, .Trash), "", at is .Trash, .Go { place: .Trash })
+        let head = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 16.0, right: 0.0, bottom: 4.0 } })
+        v.row("folders-head", ui.Box { style: head, align: .Center }) { mut v =>
+            line(mut v, "title", "Folders", 12.0, ui.FACE_SEMIBOLD, t.muted)
+            button(mut v, "new", ICON_ADD, "", "New folder", .Quiet, .Show { dialog: .NewFolder })
+        }
+        v.scroll("folders", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for f in s.vault.index.folders {
+                if f.hidden && !s.filter.reveal { continue }
+                let here = Place.Folder { id: f.id.clone() }
+                let badge = if s.vault.is_locked(f.id) { ICON_LOCK } else if f.hidden { ICON_HIDE } else if f.lock is .Some(_) { ICON_UNLOCK } else { "" }
+                nav(mut v, f.id, ICON_FOLDER, f.name, count_of(s, here), badge, at == here, .Go { place: here.clone() })
+            }
+            if s.vault.index.folders.is_empty() {
+                let hint = v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0) })
+                v.col("none", ui.Box { style: hint }) { mut v =>
+                    words(mut v, "text", "No folders yet", 13.0, ui.FACE_REGULAR, t.subtle)
+                }
+            }
+        }
+        if s.filter.reveal { nav(mut v, "conceal", ICON_HIDE, "Cover hidden items", "", "", false, .Conceal) }
+        nav(mut v, "settings", ICON_SETTINGS, "Settings", "", "", false, .Show { dialog: .Settings })
+        nav(mut v, "lock", ICON_LOCK, "Lock vault", "", "", false, .Lock)
+    }
+    v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .Lock)
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Show { dialog: .NewFolder })
+    v.key(.Char { ch: 'i' }, ui.Mods { cmd: true }, .Import)
+}
+
+// Library
+
+priv fn place_name(s: State) -> str {
+    match s.filter.place {
+        .All => "All photos"
+        .Favorites => "Favorites"
+        .Unfiled => "Not in a folder"
+        .Hidden => "Hidden"
+        .Trash => "Trash"
+        .Folder { id } => if s.vault.index.folder_at(id) is .Some(at) { s.vault.index.folders[at].name.clone() } else { "" }
+    }
+}
+
+priv fn draw_library(s: State, mut v: ui.View<Msg>) {
+    let t = ink()
+    let width = v.width() - SIDEBAR_W
+    let st = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 0.0 } })
+    v.col("main", ui.Box { style: st, h: .Fill, gap: 14.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "title", place_name(s), 22.0, ui.FACE_SEMIBOLD, t.text)
+            v.describe_heading()
+            if s.filter.place is .Folder { id } { folder_buttons(s, mut v, id) }
+            if s.filter.place is .Trash {
+                if !s.order.is_empty() && s.picked.is_empty() { button(mut v, "empty", ICON_TRASH, "Empty Trash", "", .Danger, .Show { dialog: .Erase }) }
+            } else if !(s.filter.place is .Hidden | .Favorites) {
+                button(mut v, "import", ICON_IMPORT, "Import", "", .Primary, .Import)
+            }
+        }
+        if s.picked.is_empty() { tools(s, mut v) } else { picked_bar(s, mut v) }
+        if s.import.total > 0 { progress(s, mut v) }
+        if s.order.is_empty() { empty(s, mut v) } else { grid(s, mut v, width - 48.0) }
+    }
+}
+
+priv fn folder_buttons(s: State, mut v: ui.View<Msg>, id: str) {
+    let .Some(at) = s.vault.index.folder_at(id) else { return }
+    let f = s.vault.index.folders[at]
+    button(mut v, "rename", ICON_RENAME, "", "Rename folder", .Plain, .Show { dialog: .RenameFolder { id: id.clone() } })
+    if f.hidden { button(mut v, "unhide", ICON_SHOW, "", "Unhide folder", .Plain, .HideFolder { id: id.clone(), hidden: false }) }
+    else { button(mut v, "hide", ICON_HIDE, "", "Hide folder", .Plain, .HideFolder { id: id.clone(), hidden: true }) }
+    button(mut v, "password", ICON_KEY, "", if f.lock is .Some(_) { "Change folder password" } else { "Set folder password" }, .Plain, .Show { dialog: .SetFolderPassword { id: id.clone() } })
+    if f.lock is .Some(_) { button(mut v, "lock", ICON_LOCK, "", "Lock folder", .Plain, .LockFolder { id: id.clone() }) }
+    button(mut v, "delete", ICON_TRASH, "", "Delete folder", .Plain, .Show { dialog: .DeleteFolder { id: id.clone() } })
+}
+
+priv fn tools(s: State, mut v: ui.View<Msg>) {
+    let now = s.filter.sort
+    v.row("tools", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        let st = field_style(mut v, "search", s.filter.query == "")
+        v.field("search", "Search by name", s.filter.query, ui.FieldSpec { w: .Fixed { pt: 240.0 }, style: st }) { move text => .EditQuery { text: move text } }
+        v.space()
+        button(mut v, "newest", "", "Newest", "", if now is .Newest { .On } else { .Quiet }, .SortBy { sort: .Newest })
+        button(mut v, "oldest", "", "Oldest", "", if now is .Oldest { .On } else { .Quiet }, .SortBy { sort: .Oldest })
+        button(mut v, "name", "", "Name", "", if now is .Name { .On } else { .Quiet }, .SortBy { sort: .Name })
+        button(mut v, "largest", "", "Largest", "", if now is .Largest { .On } else { .Quiet }, .SortBy { sort: .Largest })
+    }
+}
+
+/// Buttons for the open photo or the picked ones.
+priv fn photo_buttons(s: State, mut v: ui.View<Msg>) {
+    let ids = s.targets()
+    let all = [p.id.clone() for p in s.vault.index.photos if ids.contains(p.id) && p.favorite].len() == ids.len()
+    let hidden = [p.id.clone() for p in s.vault.index.photos if ids.contains(p.id) && p.hidden].len() == ids.len()
+    if s.filter.place is .Trash {
+        button(mut v, "restore", ICON_RESTORE, "Restore", "", .Plain, .Apply { mark: .Restore })
+        button(mut v, "erase", ICON_TRASH, "Delete forever", "", .Danger, .Show { dialog: .Erase })
+        return
+    }
+    if all { button(mut v, "unfavorite", ICON_STAR_FILL, "", "Remove from Favorites", .On, .Apply { mark: .Unfavorite }) }
+    else { button(mut v, "favorite", ICON_STAR, "", "Add to Favorites", .Plain, .Apply { mark: .Favorite }) }
+    if hidden { button(mut v, "unhide", ICON_SHOW, "Unhide", "", .Plain, .Apply { mark: .Unhide }) }
+    else { button(mut v, "hide", ICON_HIDE, "Hide", "", .Plain, .Apply { mark: .Hide }) }
+    button(mut v, "move", ICON_MOVE, "Move", "", .Plain, .Show { dialog: .MoveTo })
+    button(mut v, "export", ICON_EXPORT, "Export", "", .Plain, .Export)
+    button(mut v, "trash", ICON_TRASH, "", "Move to Trash", .Plain, .Apply { mark: .Trash })
+}
+
+priv fn picked_bar(s: State, mut v: ui.View<Msg>) {
+    v.row("picked", ui.Box { gap: 8.0, align: .Center, min_h: 34.0 }) { mut v =>
+        button(mut v, "clear", ICON_CLOSE, "", "Clear selection", .Quiet, .PickNone)
+        line(mut v, "count", "${s.picked.len()} selected", 13.0, ui.FACE_MEDIUM, ink().text)
+        if s.picked.len() < s.order.len() { button(mut v, "all", ICON_CHECK, "Select all ${s.order.len()}", "", .Quiet, .PickAll) }
+        photo_buttons(s, mut v)
+    }
+}
+
+priv fn progress(s: State, mut v: ui.View<Msg>) {
+    let t = ink()
+    let done = s.import.total - s.import.waiting.len()
+    v.col("progress", ui.Box { gap: 6.0 }) { mut v =>
+        words(mut v, "text", "Encrypting $done of ${s.import.total}", 13.0, ui.FACE_REGULAR, t.muted)
+        let track = v.style(ui.Style { bg: .Some(t.border), radius: 2.0 })
+        v.row("track", ui.Box { style: track, h: .Fixed { pt: 4.0 } }) { mut v =>
+            let bar = v.style(ui.Style { bg: .Some(t.accent), radius: 2.0 })
+            v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 300.0 * done.to_f32() / s.import.total.to_f32() }, h: .Fill })
+        }
+    }
+}
+
+priv fn empty(s: State, mut v: ui.View<Msg>) {
+    let t = ink()
+    let (title, about) = if s.filter.query.trim() != "" { ("No matches", "No photo here has a name like that.") }
+        else {
+            match s.filter.place {
+                .Favorites => ("No favorites yet", "Open a photo and choose the star to keep it here.")
+                .Hidden => ("Nothing hidden", "Select photos and choose Hide to keep them out of every other view.")
+                .Trash => ("Trash is empty", "Photos you delete wait here until you empty it.")
+                _ => ("No photos here", "Import photos to encrypt a copy. The originals stay where they are.")
+            }
+        }
+    v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        glyph(mut v, "icon", ICON_PHOTOS, 34.0, t.subtle)
+        words(mut v, "title", title, 16.0, ui.FACE_SEMIBOLD, t.text)
+        words(mut v, "about", about, 13.0, ui.FACE_REGULAR, t.muted)
+    }
+}
+
+priv fn grid(s: State, mut v: ui.View<Msg>, width: f32) {
+    let ids = s.page_ids()
+    let cols = std.num.max(((width + GAP) / (TILE_MIN + GAP)).to_u64(), 1)
+    let side = (width - GAP * (cols - 1).to_f32()) / cols.to_f32()
+    let rows = (ids.len() + cols - 1) / cols
+    v.scroll("grid", ui.Box { h: .Fill, gap: GAP }) { mut v =>
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                for i in r * cols..std.num.min((r + 1) * cols, ids.len()) { tile(s, mut v, s.order[s.page * PAGE + i], side) }
+            }
+        }
+        if s.order.len() > PAGE { pages(s, mut v) }
+        v.spacer("end", .Fill, .Fixed { pt: 12.0 })
+    }
+}
+
+priv fn pages(s: State, mut v: ui.View<Msg>) {
+    let n = (s.order.len() + PAGE - 1) / PAGE
+    v.row("pages", ui.Box { gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+        if s.page > 0 { button(mut v, "back", ICON_LEFT, "", "Previous page", .Plain, .Page { back: true }) }
+        words(mut v, "at", "Page ${s.page + 1} of $n", 13.0, ui.FACE_REGULAR, ink().muted)
+        if s.page + 1 < n { button(mut v, "next", ICON_RIGHT, "", "Next page", .Plain, .Page { back: false }) }
+    }
+}
+
+priv fn tile(s: State, mut v: ui.View<Msg>, at: u64, side: f32) {
+    let t = ink()
+    let p = s.vault.index.photos[at]
+    let picked = s.picked.contains(p.id)
+    let id = v.scope_id().child(p.id)
+    let frame = v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, clip_children: true, focus_for: id })
+    v.stack(p.id, ui.Box { style: frame, w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        v.on_click(.Tap { id: p.id.clone() })
+        v.describe_label(p.name)
+        if s.thumbs.find_index({ x => x.id == p.id }) is .Some(i) {
+            if s.thumbs[i].image.is_none() {
+                v.col("broken", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => words(mut v, "text", "Can't read", 12.0, ui.FACE_REGULAR, danger()) }
+            } else {
+                let round = v.style(ui.Style { radius: 8.0 })
+                v.image_styled("image", ui.Size { w: side, h: side }, s.thumbs[i].image, round)
+                v.decorative()
+            }
+        }
+        let over = v.style(ui.Style {
+            radius: 8.0, pad: ui.Insets.all(6.0)
+            border_w: if picked { 3.0 } else { 0.0 }, border: .Some(t.accent)
+            bg: .Some(ui.Color.from_rgb(0, if picked { 0.35 } else { 0.0 }))
+        })
+        v.col("over", ui.Box { style: over, h: .Fill }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let shown = picked || !s.picked.is_empty() || v.hover_within(id)
+                let ring = v.style(ui.Style {
+                    bg: .Some(if picked { t.accent } else { ui.Color.from_rgb(0, 0.5) }), hover_bg: .Some(if picked { t.accent } else { ui.Color.from_rgb(0, 0.75) })
+                    border_w: 1.5, border: .Some(white()), radius: 12.0, opacity: if shown { 1.0 } else { 0.0 }
+                })
+                v.col("pick", ui.Box { style: ring, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.Pick { id: p.id.clone() })
+                    v.describe_label("Select ${p.name}")
+                    if picked { glyph(mut v, "check", ICON_CHECK, 12.0, white()) }
+                }
+                v.space()
+                if p.hidden { glyph(mut v, "hidden", ICON_HIDE, 14.0, white()) }
+                if p.favorite { glyph(mut v, "star", ICON_STAR_FILL, 14.0, white()) }
+            }
+        }
+    }
+}
+
+// Viewer
+
+priv fn draw_viewer(s: State, mut v: ui.View<Msg>) {
+    let .Some(at) = s.vault.index.photo_at(s.viewing) else { return }
+    let p = s.vault.index.photos[at]
+    let t = ink()
+    let room_w = std.num.max(v.width() - 152.0, 80.0)
+    let room_h = std.num.max(v.height() - 116.0, 80.0)
+    let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x0a0a0b, 1.0)), pad: ui.Insets.all(14.0) })
+    v.col("viewer", ui.Box { style: st, h: .Fill, gap: 12.0 }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Escape)
+        v.key(.Left, ui.Mods {}, .Step { back: true })
+        v.key(.Right, ui.Mods {}, .Step { back: false })
+        v.key(.Space, ui.Mods {}, .Slideshow)
+        v.row("bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            button(mut v, "close", ICON_CLOSE, "", "Close photo", .Quiet, .Escape)
+            v.col("about", ui.Box { gap: 1.0 }) { mut v =>
+                line(mut v, "name", p.name, 14.0, ui.FACE_SEMIBOLD, t.text)
+                line(mut v, "size", "${p.w} × ${p.h}, ${size_label(p.bytes)}, added ${day(p.added)}", 12.0, ui.FACE_REGULAR, t.muted)
+            }
+            button(mut v, "rename", ICON_RENAME, "", "Rename photo", .Plain, .Show { dialog: .RenamePhoto { id: p.id.clone() } })
+            button(mut v, "slideshow", if s.slideshow { ICON_PAUSE } else { ICON_PLAY }, "", if s.slideshow { "Pause slideshow" } else { "Play slideshow" }, if s.slideshow { .On } else { .Plain }, .Slideshow)
+            photo_buttons(s, mut v)
+        }
+        v.row("stage", ui.Box { h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            button(mut v, "back", ICON_LEFT, "", "Previous photo", .Plain, .Step { back: true })
+            v.col("frame", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if s.full.id != p.id { words(mut v, "wait", "Decrypting", 13.0, ui.FACE_REGULAR, t.muted) }
+                else if s.full.image.is_none() { words(mut v, "wait", "This photo can't be read. Its file is damaged or missing.", 13.0, ui.FACE_REGULAR, danger()) }
+                else {
+                    let k = std.num.min(std.num.min(room_w / s.full.w, room_h / s.full.h), 1.0)
+                    v.image("photo", ui.Size { w: s.full.w * k, h: s.full.h * k }, s.full.image)
+                    v.describe_image(p.name)
+                }
+            }
+            button(mut v, "next", ICON_RIGHT, "", "Next photo", .Plain, .Step { back: false })
+        }
+    }
+}
+
+priv fn day(ns: i64) -> str { std.time.format_date(std.time.utc(std.time.Timestamp { ns }).date) }
+
+// Dialogs
+
+priv fn dialog_title(s: State) -> str {
+    match s.dialog {
+        .NewFolder => "New folder"
+        .RenameFolder { .. } => "Rename folder"
+        .DeleteFolder { .. } => "Delete this folder?"
+        .SetFolderPassword { id } => if has_password(s, id) { "Change folder password" } else { "Set a folder password" }
+        .UnlockFolder { .. } => "Unlock folder"
+        .RenamePhoto { .. } => "Rename photo"
+        .MoveTo => "Move to"
+        .Erase => "Delete forever?"
+        .ChangePassword => "Change vault password"
+        .Reveal => "Show hidden items"
+        .Settings => "Settings"
+        .None => ""
+    }
+}
+
+priv fn actions(mut v: ui.View<Msg>, label: str, tone: Tone) {
+    v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, "cancel", "", "Cancel", "", .Quiet, .Escape)
+        button(mut v, "submit", "", label, "", tone, .Submit)
+    }
+}
+
+priv fn name_field(s: State, mut v: ui.View<Msg>) {
+    let st = field_style(mut v, "name", s.name == "")
+    v.field("name", "Name", s.name, ui.FieldSpec { style: st }) { move text => .EditName { text: move text } }
+    v.on_key(.Enter, ui.Mods {}, .Submit)
+}
+
+priv fn note(mut v: ui.View<Msg>, key: str, text: str) {
+    words(mut v, key, text, 13.0, ui.FACE_REGULAR, ink().muted)
+}
+
+priv fn draw_dialog(s: State, mut v: ui.View<Msg>) {
+    ui.kit.dialog(mut v, "dialog", !(s.dialog is .None), dialog_title(s), .Dark, .Escape) { mut v =>
+        match s.dialog {
+            .NewFolder => { name_field(s, mut v); problem(mut v, s.error); actions(mut v, "Create folder", .Primary) }
+            .RenameFolder { .. } | .RenamePhoto { .. } => { name_field(s, mut v); problem(mut v, s.error); actions(mut v, "Rename", .Primary) }
+            .DeleteFolder { .. } => {
+                note(mut v, "about", "Its photos move to Trash, where you can restore them.")
+                problem(mut v, s.error)
+                actions(mut v, "Delete folder", .Danger)
+            }
+            .SetFolderPassword { id } => {
+                note(mut v, "about", if has_password(s, id) { "Leave both fields empty to remove the password." } else { "Photos in this folder will need this password as well.\nIt can't be recovered if you forget it." })
+                secret_field(mut v, "password", "New folder password", s.password) { move c => .EditPassword { change: move c } }
+                secret_field(mut v, "repeat", "Repeat password", s.repeat) { move c => .EditRepeat { change: move c } }
+                problem(mut v, s.error)
+                actions(mut v, if has_password(s, id) && s.password.text == "" && s.repeat.text == "" { "Remove password" } else { "Set password" }, .Primary)
+            }
+            .UnlockFolder { .. } => {
+                secret_field(mut v, "password", "Folder password", s.password) { move c => .EditPassword { change: move c } }
+                problem(mut v, s.error)
+                actions(mut v, "Unlock", .Primary)
+            }
+            .Reveal => {
+                note(mut v, "about", "Enter your vault password.")
+                secret_field(mut v, "password", "Vault password", s.password) { move c => .EditPassword { change: move c } }
+                problem(mut v, s.error)
+                actions(mut v, "Show", .Primary)
+            }
+            .ChangePassword => {
+                secret_field(mut v, "current", "Current password", s.current) { move c => .EditCurrent { change: move c } }
+                secret_field(mut v, "password", "New password", s.password) { move c => .EditPassword { change: move c } }
+                secret_field(mut v, "repeat", "Repeat new password", s.repeat) { move c => .EditRepeat { change: move c } }
+                problem(mut v, s.error)
+                actions(mut v, "Change password", .Primary)
+            }
+            .Erase => {
+                let n = if s.targets().is_empty() { s.order.len() } else { s.targets().len() }
+                note(mut v, "about", if n == 1 { "This photo will be erased from the vault. You can't undo this." } else { "$n photos will be erased from the vault. You can't undo this." })
+                problem(mut v, s.error)
+                actions(mut v, "Delete forever", .Danger)
+            }
+            .MoveTo => move_list(s, mut v)
+            .Settings => settings(s, mut v)
+            .None => {}
+        }
+    }
+}
+
+priv fn move_list(s: State, mut v: ui.View<Msg>) {
+    v.scroll("list", ui.Box { h: .Fixed { pt: 260.0 }, gap: 2.0 }) { mut v =>
+        nav(mut v, "none", ICON_INBOX, "Not in a folder", "", "", false, .MoveInto { folder: "" })
+        for f in s.vault.index.folders {
+            if f.hidden && !s.filter.reveal { continue }
+            nav(mut v, f.id, ICON_FOLDER, f.name, "", if s.vault.is_locked(f.id) { ICON_LOCK } else { "" }, false, .MoveInto { folder: f.id.clone() })
+        }
+    }
+    problem(mut v, s.error)
+    v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "cancel", "", "Cancel", "", .Quiet, .Escape) }
+}
+
+priv fn settings(s: State, mut v: ui.View<Msg>) {
+    let ix = s.vault.index
+    words(mut v, "auto-title", "Lock after no clicks or typing for", 13.0, ui.FACE_MEDIUM, ink().text)
+    v.row("auto", ui.Box { gap: 4.0 }) { mut v =>
+        for m in [1u64, 5, 15, 0] {
+            let label = if m == 0 { "Never" } else { "$m min" }
+            button(mut v, label, "", label, "", if ix.auto_lock == m { .On } else { .Quiet }, .AutoLock { minutes: m })
+        }
+    }
+    ui.kit.switch(mut v, "private", "Keep out of screenshots and screen sharing", ix.private_screen, .PrivateScreen, .Dark)
+    button(mut v, "password", ICON_KEY, "Change vault password", "", .Plain, .Show { dialog: .ChangePassword })
+    note(mut v, "where", "Vault folder: ${s.vault.dir}")
+    problem(mut v, s.error)
+    v.row("actions", ui.Box { justify: .End }) { mut v => button(mut v, "done", "", "Done", "", .Primary, .Escape) }
+}
+
+priv fn draw_note(s: State, mut v: ui.View<Msg>) {
+    if s.note == "" { return }
+    let t = ink()
+    v.col("note", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(20.0) }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(t.border), radius: 8.0, pad: ui.Insets.xy(16.0, 10.0), fade_enter: true })
+        v.row("card", ui.Box { style: st, w: .Hug }) { mut v => words(mut v, "text", s.note, 13.0, ui.FACE_REGULAR, t.text) }
+    }
+}

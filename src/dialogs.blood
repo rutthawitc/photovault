@@ -1,0 +1,36 @@
+/// Native file pickers. `Picker` is a service so tests can answer without opening a window.
+namespace photo_vault
+
+extern service DialogSys {
+    fn pick_photos(mut out: [u8]) -> i64 = "photo_vault_pick_photos"
+    fn pick_folder(mut out: [u8]) -> i64 = "photo_vault_pick_folder"
+    fn alert(text: [u8]) = "photo_vault_alert"
+}
+
+pub service Picker {
+    /// Paths of the photos to import; empty when cancelled.
+    fn photos() -> Vec<str>
+    /// A folder to export into; `.None` when cancelled.
+    fn folder() -> Option<str>
+}
+
+priv const PATHS_CAP: u64 = 1048576
+
+priv fn paths_from(bytes: Vec<u8>, written: i64) -> Vec<str> {
+    if written <= 0 { return [] }
+    let text = std.text.from_utf8_slice(bytes.view_of()[0..written.to_u64()]) ?? ""
+    [line.clone() for line in text.lines() if line != ""]
+}
+
+pub layer Picker.Native: Picker needs { DialogSys } {
+    fn photos() -> Vec<str> {
+        let out = Vec.filled<u8>(PATHS_CAP, 0)
+        let n = DialogSys.pick_photos(mut out)
+        paths_from(out, n)
+    }
+    fn folder() -> Option<str> {
+        let out = Vec.filled<u8>(PATHS_CAP, 0)
+        let n = DialogSys.pick_folder(mut out)
+        paths_from(out, n).get_cloned(0)
+    }
+}

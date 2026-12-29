@@ -1,0 +1,49 @@
+/// Opens the vault in `%LOCALAPPDATA%\PhotoVault`, or in `PHOTO_VAULT_DIR` when that's set.
+namespace photo_vault
+
+priv fn vault_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("PHOTO_VAULT_DIR") is .Some(dir) { return dir }
+    std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "PhotoVault")
+}
+
+pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Photo Vault", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1120.0, h: 740.0 }, min: .Some(ui.Size { w: 860.0, h: 520.0 }) }
+        screen_share_private: !(s.screen is .Open) || s.vault.index.private_screen
+        capacity: 2048
+    })
+    sh.on_change { _ => .WindowChanged }
+    if s.screen is .Open { sh.every("idle", std.time.seconds(5), .IdleTick) }
+    if s.slideshow { sh.every("slide", std.time.seconds(4), .SlideTick) }
+}
+
+priv fn run(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Random, std.sys.Clock, DialogSys, Picker } fails { VaultError } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail .Disk { detail: "${e.path} (${e.kind})" } }
+    // Two windows on one vault would overwrite each other's index.
+    let held = std.sys.Fs.try_lock_path(std.path.join(dir, "vault.lock")) catch { e => fail .Disk { detail: "${e.path} (${e.kind})" } }
+    let .Some(lock) = move held else {
+        DialogSys.alert(std.bytes.of_str("Photo Vault is already open."))
+        return 3
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let s = State.new(dir, vault_exists(dir)?, STRONG)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.font(ICON_FACE, ICON_FONT)
+    while r.next(mut s, shell, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+        let changed = false
+        let _ = r.with_window(ui.app.MAIN) { mut w => changed = sync_images(mut s, mut w) }
+        if changed {
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+    }
+    s.vault.close()
+    0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, DialogSys, Picker.Native, std.sys.Host } {
+        run(vault_dir()) catch { e => { DialogSys.alert(std.bytes.of_str(e.message())); 1 } }
+    }
+}

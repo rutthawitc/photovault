@@ -1,0 +1,54 @@
+/// Glyphs from Segoe MDL2 Assets, which ships with Windows 10 and 11.
+namespace photo_vault
+
+pub const ICON_FACE: u8 = 16
+pub const ICON_FONT: str = "Segoe MDL2 Assets"
+
+/// U+E8B9
+pub const ICON_PHOTOS: str = ""
+/// U+E734
+pub const ICON_STAR: str = ""
+/// U+E735
+pub const ICON_STAR_FILL: str = ""
+/// U+E8B7
+pub const ICON_FOLDER: str = ""
+/// U+E72E
+pub const ICON_LOCK: str = ""
+/// U+E785
+pub const ICON_UNLOCK: str = ""
+/// U+ED1A
+pub const ICON_HIDE: str = ""
+/// U+E890
+pub const ICON_SHOW: str = ""
+/// U+E74D
+pub const ICON_TRASH: str = ""
+/// U+E710
+pub const ICON_ADD: str = ""
+/// U+E8AC
+pub const ICON_RENAME: str = ""
+/// U+E8DE
+pub const ICON_MOVE: str = ""
+/// U+E74E
+pub const ICON_EXPORT: str = ""
+/// U+E713
+pub const ICON_SETTINGS: str = ""
+/// U+E73E
+pub const ICON_CHECK: str = ""
+/// U+E711
+pub const ICON_CLOSE: str = ""
+/// U+E76B
+pub const ICON_LEFT: str = ""
+/// U+E76C
+pub const ICON_RIGHT: str = ""
+/// U+E768
+pub const ICON_PLAY: str = ""
+/// U+E769
+pub const ICON_PAUSE: str = ""
+/// U+E7A7
+pub const ICON_RESTORE: str = ""
+/// U+E8B5
+pub const ICON_IMPORT: str = ""
+/// U+E8A5
+pub const ICON_INBOX: str = ""
+/// U+E8D7
+pub const ICON_KEY: str = ""

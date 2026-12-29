@@ -1,0 +1,137 @@
+/// Decoding, EXIF rotation and the sizes the window shows.
+namespace photo_vault
+
+pub const THUMB_SIDE: u32 = 360
+pub const VIEW_SIDE: u32 = 2560
+priv const MAX_PIXELS: u64 = 120000000
+
+priv fn u16_at(b: [u8], at: u64, little: bool) -> u64 {
+    let x = b[at].to_u64()
+    let y = b[at + 1].to_u64()
+    if little { y * 256 + x } else { x * 256 + y }
+}
+
+priv fn u32_at(b: [u8], at: u64, little: bool) -> u64 {
+    let x = u16_at(b, at, little)
+    let y = u16_at(b, at + 2, little)
+    if little { y * 65536 + x } else { x * 65536 + y }
+}
+
+/// The orientation tag in a TIFF block, or 1.
+priv fn tiff_orientation(t: [u8]) -> u64 {
+    if t.len() < 14 { return 1 }
+    let little = t[0] == 'I'
+    let dir = u32_at(t, 4, little)
+    if dir > t.len() - 2 { return 1 }
+    let count = u16_at(t, dir, little)
+    for i in 0..count {
+        let at = dir + 2 + i * 12
+        if at + 12 > t.len() { return 1 }
+        if u16_at(t, at, little) == 0x0112 {
+            let o = u16_at(t, at + 8, little)
+            return if o >= 1 && o <= 8 { o } else { 1 }
+        }
+    }
+    1
+}
+
+/// The EXIF orientation (1 to 8) of a JPEG, or 1 when there isn't one.
+pub fn orientation(b: [u8]) -> u64 {
+    if b.len() < 4 || b[0] != 0xff || b[1] != 0xd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= b.len() && b[at] == 0xff {
+        let mark = b[at + 1]
+        if mark == 0xda || mark == 0xd9 { return 1 }
+        let len = u16_at(b, at + 2, false)
+        let end = at + 2 + len
+        if len < 2 || end > b.len() { return 1 }
+        if mark == 0xe1 && len >= 8 && b[at + 4] == 'E' && b[at + 5] == 'x' && b[at + 6] == 'i' && b[at + 7] == 'f' {
+            return tiff_orientation(b[at + 10..end])
+        }
+        at = end
+    }
+    1
+}
+
+/// Turns the picture the way EXIF orientation `o` asks.
+pub fn oriented(move src: image.Image, o: u64) -> image.Image {
+    if o <= 1 || o > 8 { return src }
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let turned = o >= 5
+    let w = if turned { sh } else { sw }
+    let h = if turned { sw } else { sh }
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = match o {
+                2 => (sw - 1 - x, y)
+                3 => (sw - 1 - x, sh - 1 - y)
+                4 => (x, sh - 1 - y)
+                5 => (y, x)
+                6 => (y, sh - 1 - x)
+                7 => (sw - 1 - y, sh - 1 - x)
+                _ => (sw - 1 - y, x)
+            }
+            let from = (sy * sw + sx) * 4
+            let to = (y * w + x) * 4
+            for c in 0..4u64 { out[to + c] = src.pixels[from + c] }
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move out }
+}
+
+/// Reads the header only: the size as shown, after rotation.
+pub fn measure(bytes: Vec<u8>) -> (u32, u32) fails { VaultError } {
+    let head = image.inspect(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
+    if orientation(bytes) >= 5 { (head.h, head.w) } else { (head.w, head.h) }
+}
+
+priv fn scaled(move src: image.Image, w: u64, h: u64) -> image.Image fails { VaultError } {
+    if src.w.to_u64() == w && src.h.to_u64() == h { return src }
+    image.resize(src, w.to_u32(), h.to_u32()) catch { _ => fail .NotAPhoto }
+}
+
+/// The whole picture, upright, no side longer than `side`.
+pub fn fitted(bytes: Vec<u8>, side: u32) -> image.Image fails { VaultError } {
+    let src = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    let long = std.num.max(w, h)
+    let cap = side.to_u64()
+    if long <= cap { return oriented(move src, orientation(bytes)) }
+    let small = scaled(move src, std.num.max(w * cap / long, 1), std.num.max(h * cap / long, 1))?
+    oriented(move small, orientation(bytes))
+}
+
+/// The middle square of the picture, `THUMB_SIDE` wide, as a JPEG.
+pub fn thumbnail(bytes: Vec<u8>) -> Vec<u8> fails { VaultError } {
+    let src = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail .NotAPhoto }
+    let side = THUMB_SIDE.to_u64()
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    let short = std.num.max(std.num.min(w, h), 1)
+    // A very long, thin picture is cropped first so scaling it up stays small.
+    let cw = std.num.min(w, short * 4)
+    let ch = std.num.min(h, short * 4)
+    let cut = cropped(move src, cw, ch)
+    let small = scaled(move cut, std.num.max(cw * side / short, side), std.num.max(ch * side / short, side))?
+    let square = oriented(cropped(move small, side, side), orientation(bytes))
+    let flat = image.flatten_rgba(square, 0x1c1c1f) catch { _ => fail .NotAPhoto }
+    image.jpeg_encode(flat, 84) catch { _ => fail .NotAPhoto }
+}
+
+/// The centred `w` by `h` part of `src`.
+priv fn cropped(move src: image.Image, w: u64, h: u64) -> image.Image {
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    if sw == w && sh == h { return src }
+    let left = (sw - w) / 2
+    let top = (sh - h) / 2
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        let from = ((top + y) * sw + left) * 4
+        for i in from..from + w * 4 { out.push(src.pixels[i]) }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move out }
+}

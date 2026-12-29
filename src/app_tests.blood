@@ -1,0 +1,200 @@
+/// Drives the real draw and update code through a window that isn't there.
+namespace photo_vault
+
+/// Always picks the same files.
+priv layer Picker.Fixed: Picker {
+    fn photos() -> Vec<str> { ["/in/a.png", "/in/b.png", "/in/bad.txt"] }
+    fn folder() -> Option<str> { .Some("/out") }
+}
+
+/// The state, and the messages the window sent. `Scene.input_with` can't call code that needs
+/// services, so the rig runs `update` itself.
+priv struct Desk { s: State, inbox: Vec<Msg> }
+
+priv struct Rig {
+    d: Desk
+    w: ui.Scene<Msg>
+    sh: ui.FakeShell
+}
+
+priv fn Rig.new(exists: bool) -> Rig {
+    let r = Rig { d: Desk { s: State.new("/v", exists, QUICK), inbox: [] }, w: ui.Scene.open<Msg>(2048, 1120.0, 740.0), sh: ui.FakeShell {} }
+    r.show()
+    r
+}
+
+priv fn draw_desk(d: Desk, mut v: ui.View<Msg>) { draw(d.s, mut v) }
+
+priv fn Rig.show(mut r: Rig) {
+    r.w.invalidate()
+    let _ = r.w.step_with(r.d, mut r.sh, ui.OutlineText {}, draw_desk)
+}
+
+priv fn Rig.input(mut r: Rig, ev: ui.Input) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    r.w.input_with(mut r.d, ev, draw_desk, { mut d, move m, move c => d.inbox.push(move m); c })
+    for m in move std.mem.take(mut r.d.inbox) { r.send(move m) }
+}
+
+/// Runs a message and the messages it sends on. Timers don't run.
+priv fn Rig.send(mut r: Rig, move m: Msg) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    let next: Vec<Msg> = [move m]
+    while !next.is_empty() {
+        let now = next.pop() catch { _ => return }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut r.d.s, move now, mut cmds)
+        while cmds.pop() is .Some(e) { if move e is .Send { msg } { next.push(move msg) } }
+    }
+    r.show()
+}
+
+priv fn Rig.press(mut r: Rig, id: ui.Id) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } { r.input(.Activate { id }) }
+
+priv fn Rig.typing(mut r: Rig, id: ui.Id, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    r.input(.Focus { id })
+    r.input(.Commit { text: text.clone() })
+}
+
+priv fn files() needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("/in")?
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.Fs.write("/in/a.png", image.png_encode(image.Image { w: 2, h: 1, pixels: [1, 2, 3, 255, 4, 5, 6, 255] })?)?
+        std.sys.Fs.write("/in/b.png", image.png_encode(image.Image { w: 1, h: 1, pixels: [9, 9, 9, 255] })?)?
+        std.sys.Fs.write("/in/bad.txt", b"no")?
+    } catch { std.sys.IoError { .. } => assert false, _ => assert false }
+}
+
+priv fn side(name: str) -> ui.Id { ui.key("root").child("body").child("side").child(name) }
+priv fn head(name: str) -> ui.Id { ui.key("root").child("body").child("main").child("head").child(name) }
+
+test "set up, type passwords, lock and unlock through the window" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+        let r = Rig.new(false)
+        r.typing(gate("password"), "short")
+        r.press(gate("go"))
+        assert r.d.s.screen is .Setup && r.d.s.error != ""
+        r.typing(gate("password"), " but longer")
+        assert r.d.s.password.text == "short but longer"
+        r.press(gate("go"))
+        assert r.d.s.screen is .Setup && r.d.s.error == "The passwords don't match."
+        r.typing(gate("repeat"), "short but longer")
+        r.input(.Key { key: .Enter })
+        assert r.d.s.screen is .Open && r.d.s.password.text == ""
+        r.press(side("lock"))
+        assert r.d.s.screen is .Locked && r.d.s.vault.key.is_empty()
+        for i in 0..5u64 {
+            r.typing(gate("password"), "guess $i")
+            r.press(gate("go"))
+            assert r.d.s.screen is .Locked
+        }
+        // The right password has to wait after five misses.
+        r.typing(gate("password"), "short but longer")
+        r.press(gate("go"))
+        assert r.d.s.screen is .Locked && r.d.s.error.starts_with("Too many tries")
+        std.sys.Clock.Test.advance(std.time.seconds(31))
+        r.press(gate("go"))
+        assert r.d.s.screen is .Open
+    }
+}
+
+priv fn opened() -> Rig needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    files()
+    let r = Rig.new(false)
+    r.typing(gate("password"), "password1")
+    r.typing(gate("repeat"), "password1")
+    r.press(gate("go"))
+    r
+}
+
+priv fn import_all(mut r: Rig) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Picker } {
+    r.press(head("import"))
+    // The command queue runs the first file; the timer that asks for the rest isn't running here.
+    while !r.d.s.import.waiting.is_empty() { r.send(.ImportNext) }
+}
+
+test "make a folder, import into it, protect it and open it again" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+        let r = opened()
+        r.press(side("folders-head").child("new"))
+        r.typing(panel("name"), "Family")
+        r.press(panel("actions").child("submit"))
+        assert r.d.s.dialog is .None && r.d.s.vault.index.folders.len() == 1
+        let id = r.d.s.vault.index.folders[0].id.clone()
+        assert r.d.s.filter.place == Place.Folder { id: id.clone() }
+        import_all(mut r)
+        assert r.d.s.vault.index.photos.len() == 2 && r.d.s.order.len() == 2
+        assert r.d.s.note.contains("Imported 2") && r.d.s.note.contains("couldn't read 1")
+
+        r.press(head("password"))
+        r.typing(panel("password"), "folder-pass")
+        r.typing(panel("repeat"), "folder-pass")
+        r.press(panel("actions").child("submit"))
+        assert r.d.s.dialog is .None && has_password(r.d.s, id)
+        r.press(head("lock"))
+        assert r.d.s.filter.place is .All && r.d.s.order.is_empty()
+        r.press(side("folders").child(id))
+        assert r.d.s.dialog is .UnlockFolder { .. }
+        r.typing(panel("password"), "folder-pass")
+        r.input(.Key { key: .Enter })
+        assert r.d.s.dialog is .None && r.d.s.order.len() == 2
+
+        // Both fields empty takes the password off.
+        r.press(head("password"))
+        r.press(panel("actions").child("submit"))
+        assert !has_password(r.d.s, id)
+    }
+}
+
+test "hide, reveal, view, trash and erase photos" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+        let r = opened()
+        import_all(mut r)
+        let first = r.d.s.vault.index.photos[r.d.s.order[0]].id.clone()
+        r.press(ui.key("root").child("body").child("main").child("grid").index(0).child(first))
+        assert r.d.s.viewing == first
+        r.input(.Key { key: .Right })
+        assert r.d.s.viewing != first && r.d.s.viewing != ""
+        r.input(.Key { key: .Escape })
+        assert r.d.s.viewing == ""
+
+        r.send(.Pick { id: first.clone() })
+        r.press(ui.key("root").child("body").child("main").child("picked").child("hide"))
+        assert r.d.s.order.len() == 1 && r.d.s.picked.is_empty()
+        r.press(side("hidden"))
+        assert r.d.s.dialog is .Reveal && !r.d.s.filter.reveal
+        r.typing(panel("password"), "not it")
+        r.press(panel("actions").child("submit"))
+        assert !r.d.s.filter.reveal
+        r.typing(panel("password"), "password1")
+        r.press(panel("actions").child("submit"))
+        assert r.d.s.filter.reveal && r.d.s.filter.place is .Hidden && r.d.s.order.len() == 1
+        r.send(.Pick { id: first.clone() })
+        r.send(.Apply { mark: .Unhide })
+        r.press(side("conceal"))
+        assert r.d.s.filter.place is .All && r.d.s.order.len() == 2
+
+        r.send(.PickAll)
+        r.send(.Export)
+        assert std.sys.Fs.exists("/out/a.png")? && std.sys.Fs.exists("/out/b.png")?
+        r.send(.PickAll)
+        r.send(.Apply { mark: .Trash })
+        assert r.d.s.order.is_empty()
+        r.press(side("trash"))
+        assert r.d.s.order.len() == 2
+        r.press(head("empty"))
+        r.press(panel("actions").child("submit"))
+        assert r.d.s.vault.index.photos.is_empty() && std.sys.Fs.list("/v/photos")?.is_empty()
+    }
+}
+
+test "an unused vault locks itself" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Test, Picker.Fixed } {
+        let r = opened()
+        std.sys.Clock.Test.advance(std.time.seconds(290))
+        r.send(.IdleTick)
+        assert r.d.s.screen is .Open
+        std.sys.Clock.Test.advance(std.time.seconds(20))
+        r.send(.IdleTick)
+        assert r.d.s.screen is .Locked && r.d.s.vault.index.photos.is_empty()
+    }
+}
