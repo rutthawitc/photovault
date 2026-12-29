@@ -7,7 +7,7 @@ version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood)
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 "${BLOOD:-blood}" build photo_vault.main -o "$app/Contents/MacOS/PhotoVault"
-cp native/licenses/*.txt "$app/Contents/Resources/"
+cp native/AppIcon.icns native/licenses/*.txt "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -15,6 +15,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleName</key><string>Photo Vault</string>
     <key>CFBundleExecutable</key><string>PhotoVault</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>io.github.rutthawitc.photovault</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
