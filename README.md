@@ -1,6 +1,31 @@
+<div align="center">
+
+<img src="docs/icon.png" width="128" alt="Photo Vault icon">
+
 # Photo Vault
 
-A photo vault for Windows and macOS, written in Blood with its native UI.
+**A private, encrypted photo library for Windows and macOS,<br>written in Blood with its native UI.**
+
+![Platforms: Windows and macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-333333)
+![Built with Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-b3261e)
+![Encryption: AES-256-GCM](https://img.shields.io/badge/encryption-AES--256--GCM-2e7d32)
+![Languages: English and Thai](https://img.shields.io/badge/languages-English%20%7C%20%E0%B9%84%E0%B8%97%E0%B8%A2-1565c0)
+
+<img src="docs/library.png" width="800" alt="The photo library, with a sidebar of collections and a grid of pictures">
+
+</div>
+
+## Features
+
+- **Encrypted:** AES-256-GCM, with keys protected by Argon2id.
+- **Locked down:** auto-lock, password-locked folders, hidden photos, and a window that stays out of screenshots.
+- **Organised:** folders with covers, favorites, search, sorting and a trash.
+- **A proper viewer:** zoom, rotate and slideshow.
+- **Easy to get in and out:** drag and drop, folder import, export and encrypted backups.
+
+<div align="center">
+<img src="docs/viewer.png" width="800" alt="A picture open in the viewer, with zoom, rotate, slideshow, hide, move and export controls">
+</div>
 
 ## Run
 
